@@ -259,3 +259,18 @@ Desde la versión `1.2`, cada controlador incluye la revisión vigente y la pol�
 El gateway debe conservar el último `checksumSha256` aplicado. Cuando cambie, reemplaza su configuración local de forma atómica después de validar que todos los rangos, funciones e intervalos sean utilizables. Si todavía no existe una versión, `configuration` será `null` y deberá aplicar igualmente el contenido completo recibido.
 
 La colección `channels` incluye los canales habilitados, registro, unidad, umbrales, histéresis y muestras consecutivas. Puede utilizarse para una alarma local futura en el gateway, pero el backend continúa siendo la autoridad del estado, la deduplicación y el flujo de atención. El gateway no debe crear alarmas de portal directamente ni omitir la telemetría que originó la condición.
+
+## Captura cruda (gateway 1.4.0+)
+
+El personal de HOIT pide una captura desde Configuración → Gateway → «Captura cruda» (5–60 min, barrido 0–2000 por omisión). El portal la ofrece en las respuestas de heartbeat e ingestión como:
+
+```json
+"capture": { "id": "uuid", "durationSeconds": 1800, "scanStart": 0, "scanEnd": 2000 }
+```
+
+Mientras dura, el gateway escribe en `CAM5_STATE_DIR/capture.txt`, solo leyendo (FC03/FC04):
+
+- cada 60 s, las tramas Modbus TCP en hexadecimal (pedido `>` y respuesta `<`, cabecera MBAP + PDU) de FC03 418–522 de cada controlador, con los valores decodificados (8000/FFFF = sin dato);
+- cada 10 min, un barrido FC03 y FC04 del rango pedido; los rangos con excepción Modbus se agrupan en una línea.
+
+Al terminar sube el texto con `POST /gateway/capture?id=<uuid>` (text/plain, máx. 4 MiB) y lo borra; si no hay red reintenta cada 2 min, también después de un reinicio (`capture.ready`). El portal deja descargar el archivo desde la misma tarjeta. Una solicitud sin respuesta vence a las 6 h.

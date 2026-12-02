@@ -29,6 +29,7 @@
  */
 #include "compat.h"
 
+#include "capture.h"
 #include "http.h"
 #include "json.h"
 #include "modbus.h"
@@ -1081,6 +1082,29 @@ static void health_json(gateway *gw, strbuf *sb)
     sb_puts(sb, "}}");
 }
 
+#define CAPTURE_MAX_TARGETS 32
+
+static int capture_targets(gateway *gw, capture_target *t)
+{
+    int n = gw->ndevices < CAPTURE_MAX_TARGETS ? gw->ndevices : CAPTURE_MAX_TARGETS;
+    for (int i = 0; i < n; i++) {
+        t[i].code = gw->devices[i].code;
+        t[i].mb = &gw->devices[i].mb;
+        t[i].failing = gw->devices[i].failing;
+    }
+    return n;
+}
+
+/* El portal ofrece una captura cruda pendiente como "capture" en sus respuestas. */
+static void apply_capture_offer(gateway *gw, const json_node *offer)
+{
+    if (!offer)
+        return;
+    capture_target targets[CAPTURE_MAX_TARGETS];
+    int n = capture_targets(gw, targets);
+    capture_offer(offer, gw->code, gw->boot_id, gw->cfg.register_offset, targets, n);
+}
+
 static void heartbeat(gateway *gw, int with_health)
 {
     http_response resp;
@@ -1107,6 +1131,7 @@ static void heartbeat(gateway *gw, int with_health)
         if (next >= 5000)
             gw->heartbeat_s = next / 1000.0;
         update_offer(&gw->upd, &gw->http, gw->cfg.token, json_get(root, "update"));
+        apply_capture_offer(gw, json_get(root, "capture"));
         json_free(root);
         gw->last_contact = mono_now();
         gw->retry_index = 0;
@@ -1268,6 +1293,7 @@ static int flush_bulk(gateway *gw)
             }
         } else {
             observe_server_time(root, sent, received);
+            apply_capture_offer(gw, json_get(root, "capture"));
             int pending = 0, i = 0;
             for (const json_node *r = results->child; r; r = r->next, i++) {
                 int status = (int) json_number_or(json_get(r, "httpStatus"), 500);
@@ -1315,8 +1341,10 @@ static void flush_queue(gateway *gw)
             break;
         }
         json_node *answer = json_parse(resp.body, resp.body_len, NULL, 0);
-        if (resp.status == 200 || resp.status == 202)
+        if (resp.status == 200 || resp.status == 202) {
             observe_server_time(answer, sent, received);
+            apply_capture_offer(gw, json_get(answer, "capture"));
+        }
         char excerpt[400] = "";
         if (resp.body)
             copy_str(excerpt, sizeof(excerpt), resp.body);
@@ -1398,6 +1426,11 @@ static int run(gateway *gw)
         for (int i = 0; i < gw->ndevices; i++) {
             device_poll(gw, &gw->devices[i], now);
             device_due(gw, &gw->devices[i], now);
+        }
+        if (gw->have_config) {
+            capture_target targets[CAPTURE_MAX_TARGETS];
+            int n = capture_targets(gw, targets);
+            capture_tick(targets, n, gw->cfg.register_offset, &gw->http, gw->cfg.token);
         }
         flush_queue(gw);
         write_alive(gw, mono_now());
@@ -1518,6 +1551,7 @@ int main(int argc, char **argv)
         LOGE("No se pudo abrir la cola en %s: %s", gw->cfg.state_dir, strerror(errno));
         return 2;
     }
+    capture_init(gw->cfg.state_dir);
     char err[300];
     if (http_init(&gw->http, gw->cfg.api_base, gw->cfg.ca_file, gw->cfg.http_timeout, err, sizeof(err)) != 0) {
         LOGE("%s", err);
