@@ -1,5 +1,6 @@
 import { after, type NextRequest } from "next/server";
 import { and, asc, eq, sql } from "drizzle-orm";
+import { pendingCaptureOffer } from "../../../../../db/gateway-captures";
 import { checkGatewayDataAlert } from "../../../../../db/gateway-data-plan";
 import { releaseOffer } from "../../../../../db/gateway-releases";
 import { assets, devices, gatewayReleases, gateways, readingProfiles } from "../../../../../db/schema";
@@ -72,6 +73,7 @@ export async function POST(request: NextRequest) {
       sizeBytes: gatewayReleases.sizeBytes,
     }).from(gatewayReleases).where(eq(gatewayReleases.id, updated.targetReleaseId)).limit(1) : [];
     const update = releaseOffer(target ?? null, updated?.softwareVersion, updated?.targetAssignedAt ?? null);
+    const capture = await pendingCaptureOffer(db, credential.gatewayId, receivedAt);
 
     // Aviso de consumo 4G al personal de la plataforma, sin demorar la respuesta al gateway.
     if (typeof health?.lteMonthMb === "number") {
@@ -85,6 +87,7 @@ export async function POST(request: NextRequest) {
       serverTime: receivedAt.toISOString(),
       nextHeartbeatInMs: (policy?.heartbeatIntervalSeconds ?? 30) * 1_000,
       ...(update ? { update } : {}),
+      ...(capture ? { capture } : {}),
     }, { headers: { "Cache-Control": "no-store" } });
   } catch (error) {
     return apiErrorResponse(error);

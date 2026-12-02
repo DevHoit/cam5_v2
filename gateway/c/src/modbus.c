@@ -22,6 +22,15 @@
 
 enum { RC_OK = 0, RC_TIMEOUT = -1, RC_IO = -2, RC_EXCEPTION = -3 };
 
+static modbus_tap_fn g_tap = NULL;
+static void *g_tap_ctx = NULL;
+
+void modbus_set_tap(modbus_tap_fn fn, void *ctx)
+{
+    g_tap = fn;
+    g_tap_ctx = ctx;
+}
+
 void modbus_init(modbus_client *mb, const char *host, int port, int unit_id, int timeout_ms, int retries, int max_read)
 {
     memset(mb, 0, sizeof(*mb));
@@ -149,6 +158,8 @@ static int transact(modbus_client *mb, int function, int address, int count, uin
     int rc = send_all(mb->fd, req, sizeof(req));
     if (rc != RC_OK)
         return rc;
+    if (g_tap)
+        g_tap(g_tap_ctx, mb, '>', req, sizeof(req));
 
     unsigned char body[MODBUS_MAX_PDU + 1];
     for (int frame = 0; frame <= MAX_STALE_FRAMES; frame++) {
@@ -162,6 +173,12 @@ static int transact(modbus_client *mb, int function, int address, int count, uin
             return RC_IO; /* trama inválida: la conexión queda desincronizada */
         if ((rc = recv_all(mb->fd, body, length - 1)) != RC_OK)
             return rc;
+        if (g_tap) {
+            unsigned char tapbuf[sizeof(hdr) + sizeof(body)];
+            memcpy(tapbuf, hdr, sizeof(hdr));
+            memcpy(tapbuf + sizeof(hdr), body, length - 1);
+            g_tap(g_tap_ctx, mb, '<', tapbuf, sizeof(hdr) + length - 1);
+        }
         if (tid != mb->transaction_id)
             continue; /* respuesta tardía de una consulta anterior */
 

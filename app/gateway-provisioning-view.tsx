@@ -18,6 +18,7 @@ import {
   IconTrash,
 } from "@tabler/icons-react";
 import { DetectedDevicesPanel } from "./detected-devices-panel";
+import { pollWhileVisible } from "./poll-while-visible";
 import { Pagination } from "./pagination";
 
 type NoticeTone = "success" | "info" | "warning";
@@ -27,6 +28,7 @@ type DataPlan = { planMb: number; alertMb: number };
 type DataAlert = { month: string; alertMb: number; usedMb: number; sentAt: string; recipients: number };
 type Gateway = { id: string; code: string; name: string; state: string; active: boolean; lastSeenAt: string | null; softwareVersion: string | null; ipAddress: string | null; activeCredentials: number; health: GatewayHealth | null; dataPlan: DataPlan; dataAlert: DataAlert | null; targetReleaseId: string | null; targetVersion: string | null; targetAssignedAt: string | null };
 type GatewayRelease = { id: string; version: string; sha256: string; sizeBytes: number; notes: string | null; createdAt: string; assignedGateways: number };
+type GatewayCapture = { id: string; status: "requested" | "uploaded" | "cancelled" | "expired"; durationSeconds: number; scanStart: number; scanEnd: number; requestedAt: string; completedAt: string | null; sizeBytes: number | null; requestedBy: string | null };
 
 const UPLINK_LABELS: Record<string, string> = { wifi: "Wi-Fi", "4g": "4G", none: "Sin salida" };
 
@@ -140,6 +142,64 @@ function GatewaySoftware({ gateway, releases, canManage, onAssign }: { gateway: 
   </div>;
 }
 
+const CAPTURE_STATUS: Record<GatewayCapture["status"], string> = {
+  requested: "En curso o pendiente",
+  uploaded: "Lista",
+  cancelled: "Cancelada",
+  expired: "Sin respuesta del equipo",
+};
+
+/**
+ * Captura cruda (personal de HOIT): el gateway guarda durante unos minutos las tramas Modbus en
+ * hexadecimal y un barrido de registros de cada controlador, y sube un archivo de texto al terminar.
+ */
+function GatewayRawCapture({ gateway }: { gateway: Gateway }) {
+  const [captures, setCaptures] = useState<GatewayCapture[] | null>(null);
+  const [minutes, setMinutes] = useState("30");
+  const [scanStart, setScanStart] = useState("0");
+  const [scanEnd, setScanEnd] = useState("2000");
+  const [busy, setBusy] = useState(false);
+  const [error, setError] = useState<string | null>(null);
+  const base = `/api/v1/gateways/${gateway.id}/captures`;
+  const load = () => requestProvisioning<{ captures: GatewayCapture[] }>(base)
+    .then((result) => setCaptures(result.captures))
+    .catch((reason: unknown) => setError(reason instanceof Error ? reason.message : "No fue posible cargar las capturas."));
+  useEffect(() => { void load(); }, [base]); // eslint-disable-line react-hooks/exhaustive-deps
+  const pending = captures?.some((capture) => capture.status === "requested") ?? false;
+  useEffect(() => pending ? pollWhileVisible(() => void load(), 30_000) : undefined, [pending, base]); // eslint-disable-line react-hooks/exhaustive-deps
+  const start = async () => {
+    setBusy(true);
+    setError(null);
+    try {
+      await requestProvisioning(base, { method: "POST", body: JSON.stringify({ durationMinutes: Number(minutes), scanStart: Number(scanStart), scanEnd: Number(scanEnd) }) });
+      await load();
+    } catch (reason) {
+      setError(reason instanceof Error ? reason.message : "No fue posible pedir la captura.");
+    } finally { setBusy(false); }
+  };
+  const cancel = async (capture: GatewayCapture) => {
+    setBusy(true);
+    try { await requestProvisioning(`${base}/${capture.id}`, { method: "DELETE" }); await load(); }
+    catch (reason) { setError(reason instanceof Error ? reason.message : "No fue posible cancelar."); }
+    finally { setBusy(false); }
+  };
+  return <div className="gateway-capture">
+    <div className="gateway-software-head"><span>Captura cruda Modbus</span><small className="gateway-software-status">Tramas en hexadecimal y barrido de registros de cada CAM-5. Solo lectura; el equipo sigue operando normal. Empieza en ≤ 1 min.</small></div>
+    <div className="gateway-capture-form">
+      <label><span>Duración</span><select value={minutes} onChange={(event) => setMinutes(event.target.value)} disabled={busy}>{["5", "10", "15", "30", "45", "60"].map((value) => <option key={value} value={value}>{value} min</option>)}</select></label>
+      <label><span>Barrido desde</span><input type="number" min={0} max={65535} value={scanStart} onChange={(event) => setScanStart(event.target.value)} disabled={busy} /></label>
+      <label><span>hasta</span><input type="number" min={0} max={65535} value={scanEnd} onChange={(event) => setScanEnd(event.target.value)} disabled={busy} /></label>
+      <button type="button" className="primary-button" disabled={busy} onClick={() => void start()}>{busy ? "Enviando…" : pending ? "Reemplazar" : "Iniciar captura"}</button>
+    </div>
+    {error && <small className="gateway-software-status err">{error}</small>}
+    {captures && captures.length > 0 && <ul className="gateway-capture-list">{captures.slice(0, 5).map((capture) => <li key={capture.id}>
+      <span><strong>{CAPTURE_STATUS[capture.status]}</strong><small>{formatDateTime(capture.requestedAt)} · {Math.round(capture.durationSeconds / 60)} min · registros {capture.scanStart}–{capture.scanEnd}{capture.requestedBy ? ` · ${capture.requestedBy}` : ""}</small></span>
+      {capture.status === "uploaded" && <a className="secondary-button" href={`${base}/${capture.id}`} download><IconDownload size={14} /> {capture.sizeBytes ? formatKb(capture.sizeBytes) : "Descargar"}</a>}
+      {capture.status === "requested" && <button type="button" className="ghost-button" disabled={busy} onClick={() => void cancel(capture)}>Cancelar</button>}
+    </li>)}</ul>}
+  </div>;
+}
+
 function GatewayReleasesPanel({ releases, onUpload, onDelete }: { releases: GatewayRelease[]; onUpload: (form: FormData) => Promise<void>; onDelete: (release: GatewayRelease) => void }) {
   const [open, setOpen] = useState(false);
   const [saving, setSaving] = useState(false);
@@ -182,6 +242,7 @@ function GatewayHealthPanel({ gateways, canEditDataPlan, onSaveDataPlan, release
         <div className="gateway-health-title"><strong>{gateway.code}</strong><small>{gateway.name}</small><span className={`gateway-health-state ${gateway.state === "online" ? "online" : ""}`}>{gateway.state === "online" ? "En línea" : "Sin conexión"} · {sinceLabel(gateway.lastSeenAt)}</span></div>
         <DataPlanUsage gateway={gateway} canEdit={canEditDataPlan} onSave={(plan) => onSaveDataPlan(gateway, plan)} />
         <GatewaySoftware key={`${gateway.id}:${gateway.targetReleaseId ?? ""}:${gateway.targetAssignedAt ?? ""}`} gateway={gateway} releases={releases} canManage={canManageReleases} onAssign={(releaseId) => onAssignRelease(gateway, releaseId)} />
+        {canManageReleases && <GatewayRawCapture gateway={gateway} />}
         <dl>
           <div><dt>Salida</dt><dd>{UPLINK_LABELS[health.uplink ?? ""] ?? health.uplink ?? "—"}</dd></div>
           <div><dt>Señal 4G</dt><dd>{signalLabel(health.csq)}{health.rat ? ` · ${health.rat}` : ""}</dd></div>

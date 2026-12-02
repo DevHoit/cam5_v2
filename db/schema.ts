@@ -257,6 +257,27 @@ export const gatewayReleases = pgTable("gateway_releases", {
   uniqueIndex("gateway_releases_version_uidx").on(table.version),
 ]);
 
+/**
+ * Captura cruda pedida por el personal de HOIT: durante unos minutos el gateway guarda las tramas
+ * Modbus en hexadecimal y un barrido de registros de cada controlador, y sube el texto al terminar.
+ * Estados: requested (pendiente o en curso en el equipo), uploaded, cancelled.
+ */
+export const gatewayCaptures = pgTable("gateway_captures", {
+  id: uuid("id").defaultRandom().primaryKey(),
+  gatewayId: uuid("gateway_id").notNull().references(() => gateways.id, { onDelete: "cascade" }),
+  requestedBy: uuid("requested_by").references(() => users.id, { onDelete: "set null" }),
+  status: varchar("status", { length: 20 }).default("requested").notNull(),
+  durationSeconds: integer("duration_seconds").notNull(),
+  scanStart: integer("scan_start").notNull(),
+  scanEnd: integer("scan_end").notNull(),
+  requestedAt: timestamp("requested_at", { withTimezone: true }).defaultNow().notNull(),
+  completedAt: timestamp("completed_at", { withTimezone: true }),
+  sizeBytes: integer("size_bytes"),
+  content: text("content"),
+}, (table) => [
+  index("gateway_captures_gateway_requested_idx").on(table.gatewayId, table.requestedAt),
+]);
+
 export const roles = pgTable("roles", {
   id: uuid("id").defaultRandom().primaryKey(),
   key: varchar("key", { length: 60 }).notNull(),

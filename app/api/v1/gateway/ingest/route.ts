@@ -1,6 +1,7 @@
 import type { NextRequest } from "next/server";
 import { and, eq, inArray, max, sql } from "drizzle-orm";
 import { evaluateAlarmReadings, evaluateStaleCommunications } from "../../../../../db/alarm-engine";
+import { pendingCaptureOffer } from "../../../../../db/gateway-captures";
 import { evaluateTemperatureDelta } from "../../../../../db/temperature-delta-alarm";
 import {
   assets,
@@ -465,11 +466,14 @@ export async function POST(request: NextRequest) {
           results.push({ batchKey: batchKeyOf(entry), httpStatus: error instanceof ApiError ? error.status : 500, error: error instanceof ApiError ? error.message : "No fue posible procesar el lote." });
         }
       }
-      return Response.json({ status: "bulk", results, serverTime: receivedAt.toISOString() }, { headers });
+      const capture = await pendingCaptureOffer(context.db, context.credential.gatewayId, receivedAt);
+      return Response.json({ status: "bulk", results, serverTime: receivedAt.toISOString(), ...(capture ? { capture } : {}) }, { headers });
     }
 
     const result = await ingestOne(context, parsed, receivedAt);
-    return Response.json(result.body, { status: result.httpStatus, headers });
+    // Captura cruda pendiente: el gateway la recibe en la respuesta de su envío de cada minuto.
+    const capture = result.httpStatus < 300 ? await pendingCaptureOffer(context.db, context.credential.gatewayId, receivedAt) : null;
+    return Response.json({ ...result.body, ...(capture ? { capture } : {}) }, { status: result.httpStatus, headers });
   } catch (error) {
     return apiErrorResponse(error);
   }

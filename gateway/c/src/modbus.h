@@ -7,6 +7,7 @@
 
 #include "compat.h"
 
+#include <stddef.h>
 #include <stdint.h>
 
 typedef struct {
@@ -32,5 +33,12 @@ void modbus_close(modbus_client *mb);
  * dividiendo en bloques de max_read. Devuelve 0 si todo se leyó.
  */
 int modbus_read(modbus_client *mb, int function, int start, int count, int offset, uint16_t *out, modbus_error *err);
+
+/*
+ * Observador de tramas para la captura cruda: si está definido, recibe cada trama enviada
+ * (dir '>') y cada trama recibida completa con su cabecera MBAP (dir '<'). NULL lo desactiva.
+ */
+typedef void (*modbus_tap_fn)(void *ctx, const modbus_client *mb, char dir, const unsigned char *data, size_t len);
+void modbus_set_tap(modbus_tap_fn fn, void *ctx);
 
 #endif
