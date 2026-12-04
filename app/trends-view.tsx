@@ -35,7 +35,9 @@ type TrendResponse = {
 type TrendWindow = { from: string; to: string };
 type ChannelOption = { id: string; label: string; zone: string; unit: string; state: "normal" | "warning" | "critical"; enabled: boolean };
 
-const COLORS = ["#0284c7", "#7c3aed", "#d97706", "#059669"];
+const COLORS = ["#0284c7", "#7c3aed", "#d97706", "#059669", "#dc2626", "#0891b2", "#c026d3", "#65a30d", "#ea580c", "#4f46e5", "#be185d", "#0d9488", "#78716c", "#ca8a04", "#2563eb", "#9333ea"];
+/** Diferencia con la mediana de los sensores desde la que un sensor se destaca como "se despega". */
+const DEVIATION_HIGHLIGHT = 10;
 const PERIODS = ["1 h", "6 h", "24 h", "7 días", "30 días", "Personalizado"] as const;
 const PERIOD_MS: Record<string, number> = { "1 h": 3600_000, "6 h": 6 * 3600_000, "24 h": 24 * 3600_000, "7 días": 7 * 86400_000, "30 días": 30 * 86400_000 };
 
@@ -139,6 +141,9 @@ export function TrendsView({
   const activeChannels = channels.filter((channel) => channel.enabled);
   const primaryOption = activeChannels.find((channel) => channel.id === selectedId) ?? activeChannels[0];
   const [comparisons, setComparisons] = useState<string[]>([]);
+  const [compareAll, setCompareAll] = useState(false);
+  const [focused, setFocused] = useState<string | null>(null);
+  const temperatureOptions = activeChannels.filter((channel) => channel.unit === "°C");
   const [resolution, setResolution] = useState("auto");
   const [result, setResult] = useState<TrendResponse | null>(null);
   const [loading, setLoading] = useState(true);
@@ -148,7 +153,7 @@ export function TrendsView({
   const [hoverX, setHoverX] = useState<number | null>(null);
   const [dragStart, setDragStart] = useState<number | null>(null);
   const [dragCurrent, setDragCurrent] = useState<number | null>(null);
-  const channelCodes = [primaryOption?.id, ...comparisons].filter(Boolean) as string[];
+  const channelCodes = compareAll ? temperatureOptions.map((channel) => channel.id) : [primaryOption?.id, ...comparisons].filter(Boolean) as string[];
   const channelKey = channelCodes.join(",");
 
   const activeRange = useMemo(() => {
@@ -189,6 +194,7 @@ export function TrendsView({
   const primary = result?.series[0] ?? null;
   const unit = primary?.unit ?? primaryOption?.unit ?? "";
   const exceeded = !primary || primary.stats.maximum === null ? "" : primary.criticalThreshold !== null && primary.stats.maximum >= primary.criticalThreshold ? "critical" : primary.warningThreshold !== null && primary.stats.maximum >= primary.warningThreshold ? "warning" : "normal";
+  const seriesOpacity = (id: string) => focused && focused !== id ? .14 : 1;
   const validValues = result?.series.flatMap((series) => series.points.flatMap((point) => point.value === null ? [] : [point.minimum ?? point.value, point.maximum ?? point.value])) ?? [];
   const thresholds = primary ? [primary.warningThreshold, primary.criticalThreshold].filter((value): value is number => value !== null) : [];
   const rawMin = validValues.length ? Math.min(...validValues, ...thresholds) : 0;
@@ -219,8 +225,26 @@ export function TrendsView({
   const cursorTime = hoverX === null ? null : fromMs + (toMs - fromMs) * hoverX / 1000;
   const cursorItems = cursorTime === null ? [] : (result?.series.map((series, index) => {
     const point = series.points.reduce<TrendPoint | null>((nearest, candidate) => !nearest || Math.abs(new Date(candidate.timestamp).getTime() - cursorTime) < Math.abs(new Date(nearest.timestamp).getTime() - cursorTime) ? candidate : nearest, null);
-    return point ? { series, point, color: COLORS[index] } : null;
+    return point ? { series, point, color: COLORS[index % COLORS.length] } : null;
   }).filter(Boolean) as Array<{ series: TrendSeries; point: TrendPoint; color: string }> || []);
+
+  // Todas las temperaturas: cuánto se aleja cada sensor de la mediana de los sensores de proceso, en el
+  // instante del cursor o, sin cursor, en la última muestra válida de cada uno.
+  const deviationTime = cursorTime ?? toMs;
+  const deviationRows = compareAll && result ? (() => {
+    const tolerance = Math.max(expectedStepMs * 2, 120_000);
+    const rows = result.series.map((series, index) => {
+      const candidates = series.points.filter((point) => point.value !== null && new Date(point.timestamp).getTime() <= deviationTime + tolerance / 2);
+      const point = cursorTime === null ? candidates.at(-1) : candidates.reduce<TrendPoint | undefined>((nearest, candidate) => !nearest || Math.abs(new Date(candidate.timestamp).getTime() - cursorTime) < Math.abs(new Date(nearest.timestamp).getTime() - cursorTime) ? candidate : nearest, undefined);
+      const usable = point && Math.abs(new Date(point.timestamp).getTime() - deviationTime) <= (cursorTime === null ? 15 * 60_000 : tolerance) ? point : undefined;
+      return { series, color: COLORS[index % COLORS.length], value: usable?.value ?? null };
+    });
+    const process = rows.filter((row) => row.series.metric === "temperature" && row.value !== null).map((row) => row.value!).sort((a, b) => a - b);
+    const median = process.length ? (process.length % 2 ? process[(process.length - 1) / 2] : (process[process.length / 2 - 1] + process[process.length / 2]) / 2) : null;
+    // El ambiente se muestra como referencia, sin diferencia ni destacado, al final de la lista.
+    return { median, rows: rows.map((row) => ({ ...row, deviation: row.value === null || median === null || row.series.metric !== "temperature" ? null : row.value - median }))
+      .sort((a, b) => (b.deviation === null ? -1 : Math.abs(b.deviation)) - (a.deviation === null ? -1 : Math.abs(a.deviation))) };
+  })() : null;
 
   const addComparison = (code: string) => {
     if (!code || comparisons.length >= 3) return;
@@ -266,17 +290,23 @@ export function TrendsView({
   if (!assetId || !primaryOption) return <article className="panel trend-empty"><ChartLine size={25} /><h2>Selecciona un punto con canales activos</h2><p>La tendencia necesita un canal configurado dentro del contexto operacional.</p></article>;
   return <>
     <section className="trend-control-panel">
-      <div className="trend-primary-controls"><label className="channel-select"><Activity size={17} /><span><small>Canal principal</small><select value={primaryOption.id} onChange={(event) => { setComparisons([]); onSelectChannel(event.target.value); }} aria-label="Canal principal">{activeChannels.map((channel) => <option key={channel.id} value={channel.id}>{channel.id} · {channel.label}</option>)}</select></span><ChevronDown size={14} /></label><div className="trend-range-tabs" aria-label="Rango temporal">{PERIODS.map((item) => <button key={item} className={period === item ? "active" : ""} onClick={() => changePeriod(item)}>{item}</button>)}</div></div>
-      <div className="trend-secondary-controls"><label><span>Comparar con</span><select value="" onChange={(event) => addComparison(event.target.value)} disabled={!compareOptions.length || comparisons.length >= 3}><option value="">{comparisons.length >= 3 ? "Máximo 3 comparaciones" : compareOptions.length ? `Agregar canal en ${primaryOption.unit}` : "Sin canales en la misma unidad"}</option>{compareOptions.map((channel) => <option key={channel.id} value={channel.id}>{channel.id} · {channel.label}</option>)}</select><ChevronDown size={13} /></label><label><span>Resolución</span><select value={effectiveResolution} onChange={(event) => setResolution(event.target.value)}><option value="auto">Automática</option><option value="raw" disabled={rangeSeconds > 2 * 3600}>Cruda · máx. 2 h</option><option value="60" disabled={rangeSeconds > 7 * 86400}>1 minuto</option><option value="300" disabled={rangeSeconds > 90 * 86400}>5 minutos</option><option value="3600" disabled={rangeSeconds > 2 * 365 * 86400}>1 hora</option><option value="86400">1 día</option></select><ChevronDown size={13} /></label>{canExport && <button className="primary-button" onClick={() => void exportCurrent()} disabled={loading}><Download size={16} /> Exportar CSV</button>}</div>
+      <div className="trend-primary-controls"><label className="channel-select"><Activity size={17} /><span><small>Canal principal</small><select value={primaryOption.id} disabled={compareAll} onChange={(event) => { setComparisons([]); onSelectChannel(event.target.value); }} aria-label="Canal principal">{activeChannels.map((channel) => <option key={channel.id} value={channel.id}>{channel.id} · {channel.label}</option>)}</select></span><ChevronDown size={14} /></label><div className="trend-range-tabs" aria-label="Rango temporal">{PERIODS.map((item) => <button key={item} className={period === item ? "active" : ""} onClick={() => changePeriod(item)}>{item}</button>)}</div></div>
+      <div className="trend-secondary-controls">{temperatureOptions.length >= 2 && <button type="button" className={`trend-all-toggle ${compareAll ? "active" : ""}`} aria-pressed={compareAll} onClick={() => { setCompareAll((value) => !value); setFocused(null); }}><ChartLine size={16} /> Todas las temperaturas</button>}{!compareAll && <label><span>Comparar con</span><select value="" onChange={(event) => addComparison(event.target.value)} disabled={!compareOptions.length || comparisons.length >= 3}><option value="">{comparisons.length >= 3 ? "Máximo 3 comparaciones" : compareOptions.length ? `Agregar canal en ${primaryOption.unit}` : "Sin canales en la misma unidad"}</option>{compareOptions.map((channel) => <option key={channel.id} value={channel.id}>{channel.id} · {channel.label}</option>)}</select><ChevronDown size={13} /></label>}<label><span>Resolución</span><select value={effectiveResolution} onChange={(event) => setResolution(event.target.value)}><option value="auto">Automática</option><option value="raw" disabled={rangeSeconds > 2 * 3600}>Cruda · máx. 2 h</option><option value="60" disabled={rangeSeconds > 7 * 86400}>1 minuto</option><option value="300" disabled={rangeSeconds > 90 * 86400}>5 minutos</option><option value="3600" disabled={rangeSeconds > 2 * 365 * 86400}>1 hora</option><option value="86400">1 día</option></select><ChevronDown size={13} /></label>{canExport && <button className="primary-button" onClick={() => void exportCurrent()} disabled={loading}><Download size={16} /> Exportar CSV</button>}</div>
       {period === "Personalizado" && rangeWindow && <div className="trend-custom-range"><label><span>Desde</span><input type="datetime-local" value={localInputValue(rangeWindow.from)} max={localInputValue(rangeWindow.to)} onChange={(event) => updateCustomRange("from", event.target.value)} /></label><label><span>Hasta</span><input type="datetime-local" value={localInputValue(rangeWindow.to)} min={localInputValue(rangeWindow.from)} max={localInputValue(new Date().toISOString())} onChange={(event) => updateCustomRange("to", event.target.value)} /></label><button onClick={() => changePeriod("24 h")}><ZoomReset size={15} /> Restablecer 24 h</button></div>}
-      {comparisons.length > 0 && <div className="trend-comparison-chips"><span>Comparación:</span>{comparisons.map((code, index) => <button key={code} aria-label={`Quitar ${code} de la comparación`} onClick={() => setComparisons((current) => current.filter((item) => item !== code))}><i style={{ background: COLORS[index + 1] }} />{code}<b>×</b></button>)}</div>}
+      {!compareAll && comparisons.length > 0 && <div className="trend-comparison-chips"><span>Comparación:</span>{comparisons.map((code, index) => <button key={code} aria-label={`Quitar ${code} de la comparación`} onClick={() => setComparisons((current) => current.filter((item) => item !== code))}><i style={{ background: COLORS[(index + 1) % COLORS.length] }} />{code}<b>×</b></button>)}</div>}
     </section>
 
     {error && <div className="data-error"><AlertTriangle size={18} /><div><strong>No se pudo cargar la tendencia</strong><p>{error}</p></div><button onClick={() => setRefreshKey((value) => value + 1)}>Reintentar</button></div>}
 
     <article className="panel trend-chart-panel">
-      <header><div><span className="eyebrow">{primary?.code ?? primaryOption.id} · {result?.resolution.label ?? "Resolución automática"}</span><h2>{primary?.name ?? primaryOption.label}</h2><p>{primary?.zone ?? primaryOption.zone} · {DATE_TIME.format(new Date(activeRange.from))} → {DATE_TIME.format(new Date(activeRange.to))}</p></div>{loading && <span className="trend-source-pill"><Refresh className="spin" size={14} aria-hidden="true" /> Actualizando</span>}</header>
-      <dl className="trend-stats">
+      <header><div><span className="eyebrow">{compareAll ? `${result?.series.length ?? temperatureOptions.length} sensores` : primary?.code ?? primaryOption.id} · {result?.resolution.label ?? "Resolución automática"}</span><h2>{compareAll ? "Todas las temperaturas" : primary?.name ?? primaryOption.label}</h2><p>{compareAll ? "Comparación entre sensores" : primary?.zone ?? primaryOption.zone} · {DATE_TIME.format(new Date(activeRange.from))} → {DATE_TIME.format(new Date(activeRange.to))}</p></div>{loading && <span className="trend-source-pill"><Refresh className="spin" size={14} aria-hidden="true" /> Actualizando</span>}</header>
+      {deviationRows && <div className="trend-deviation">
+        <p>{cursorTime === null ? "Última lectura de cada sensor" : `A las ${DATE_TIME_SECONDS.format(new Date(cursorTime))}`} · diferencia con la mediana de los sensores{deviationRows.median === null ? "" : ` (${valueLabel(deviationRows.median, "°C")})`}. Se destaca sobre {DEVIATION_HIGHLIGHT} °C.</p>
+        <div className="trend-deviation-list">{deviationRows.rows.map((row) => <button type="button" key={row.series.id} className={`${row.deviation !== null && Math.abs(row.deviation) >= DEVIATION_HIGHLIGHT ? "outlier" : ""} ${focused === row.series.id ? "active" : ""}`} onClick={() => setFocused((current) => current === row.series.id ? null : row.series.id)} title={row.series.name}>
+          <i style={{ background: row.color }} /><b>{row.series.code}</b><span>{valueLabel(row.value, "°C")}</span><small>{row.value === null ? "sin dato" : row.series.metric !== "temperature" ? "amb." : row.deviation === null ? "—" : `${row.deviation >= 0 ? "+" : ""}${row.deviation.toFixed(1)}`}</small>
+        </button>)}</div>
+      </div>}
+      {!compareAll && <dl className="trend-stats">
         <div><dt>Última</dt><dd>{valueLabel(primary?.stats.lastValue ?? null, unit)}</dd></div>
         <div><dt>Promedio</dt><dd>{valueLabel(primary?.stats.average ?? null, unit)}</dd></div>
         <div><dt>Mínimo</dt><dd>{valueLabel(primary?.stats.minimum ?? null, unit)}</dd></div>
@@ -284,27 +314,29 @@ export function TrendsView({
         <div><dt>Variación</dt><dd>{primary?.stats.variation === null || primary?.stats.variation === undefined ? "—" : `${primary.stats.variation >= 0 ? "+" : ""}${primary.stats.variation.toFixed(1)} ${unit}`}</dd></div>
         <div><dt>Calidad</dt><dd>{primary?.stats.qualityPercent === null || primary?.stats.qualityPercent === undefined ? "—" : `${Number(primary.stats.qualityPercent.toFixed(1))}%`}<small>{primary ? `${primary.stats.validSamples.toLocaleString("es-CL")} de ${primary.stats.totalSamples.toLocaleString("es-CL")}` : ""}</small></dd></div>
         <div className={`trend-stats-status ${exceeded}`}><dt>Umbrales</dt><dd>{exceeded === "critical" ? "Superó el crítico" : exceeded === "warning" ? "Superó la advertencia" : exceeded === "normal" ? "Bajo los umbrales" : "—"}</dd></div>
-      </dl>
+      </dl>}
       <div className="trend-chart-body">
         <div className="trend-y-axis">{yTicks.map((tick) => <span key={tick.ratio} style={{ top: `${tick.ratio * 100}%` }}>{tick.value.toFixed(yDecimals)}</span>)}</div>
         <div className={`trend-svg-wrap ${dragStart !== null ? "selecting" : ""}`} onPointerDown={(event) => { event.currentTarget.setPointerCapture(event.pointerId); const x = pointerX(event); setDragStart(x); setDragCurrent(x); }} onPointerMove={(event) => { const x = pointerX(event); setHoverX(x); if (dragStart !== null) setDragCurrent(x); }} onPointerUp={finishZoom} onPointerCancel={finishZoom} onPointerLeave={() => { if (dragStart === null) setHoverX(null); }}>
           <svg viewBox="0 0 1000 320" preserveAspectRatio="none" role="img" aria-label="Gráfico de tendencias por canal">
             <g className="trend-grid-lines">{yTicks.map((tick) => <line key={tick.ratio} x1="0" x2="1000" y1={tick.y} y2={tick.y} />)}</g>
             {thresholdMarkers.map((marker) => <g key={marker.key} className={`trend-threshold ${marker.key}`}><line x1="0" x2="1000" y1={marker.lineY} y2={marker.lineY} /></g>)}
-            {result?.series[0]?.points.filter((point) => point.quality === "bad" || (point.quality === "stale" && point.validSamples * 2 <= point.totalSamples)).map((point) => { const x = (new Date(point.timestamp).getTime() - fromMs) / Math.max(1, toMs - fromMs) * 1000; return <rect key={point.timestamp} className={`quality-band ${point.quality}`} x={x - 2} y="30" width="4" height="270" />; })}
-            {result?.series.map((series, index) => pathSegments(series, fromMs, toMs, yMin, yMax, expectedStepMs).map((path, segment) => <path key={`${series.id}-${segment}`} className="trend-series-path" d={path} style={{ stroke: COLORS[index] }} />))}
-            {result?.resolution.key === "raw" && result.series.map((series, index) => series.points.length <= 240 ? series.points.map((point) => point.value === null || point.quality === "bad" ? null : <circle key={`${series.id}-${point.timestamp}`} className="trend-series-dot" cx={(new Date(point.timestamp).getTime() - fromMs) / Math.max(1, toMs - fromMs) * 1000} cy={300 - (point.value - yMin) / Math.max(.0001, yMax - yMin) * 270} r="2.7" style={{ fill: COLORS[index] }} />) : null)}
+            {!compareAll && result?.series[0]?.points.filter((point) => point.quality === "bad" || (point.quality === "stale" && point.validSamples * 2 <= point.totalSamples)).map((point) => { const x = (new Date(point.timestamp).getTime() - fromMs) / Math.max(1, toMs - fromMs) * 1000; return <rect key={point.timestamp} className={`quality-band ${point.quality}`} x={x - 2} y="30" width="4" height="270" />; })}
+            {result?.series.map((series, index) => pathSegments(series, fromMs, toMs, yMin, yMax, expectedStepMs).map((path, segment) => <path key={`${series.id}-${segment}`} className={`trend-series-path ${focused === series.id ? "focused" : ""} ${series.metric === "ambient_temperature" && compareAll ? "ambient" : ""}`} d={path} style={{ stroke: COLORS[index % COLORS.length], opacity: seriesOpacity(series.id) }} />))}
+            {result?.resolution.key === "raw" && result.series.map((series, index) => series.points.length <= 240 ? series.points.map((point) => point.value === null || point.quality === "bad" ? null : <circle key={`${series.id}-${point.timestamp}`} className="trend-series-dot" cx={(new Date(point.timestamp).getTime() - fromMs) / Math.max(1, toMs - fromMs) * 1000} cy={300 - (point.value - yMin) / Math.max(.0001, yMax - yMin) * 270} r="2.7" style={{ fill: COLORS[index % COLORS.length], opacity: seriesOpacity(series.id) }} />) : null)}
             {hoverX !== null && <line className="trend-cursor-line" x1={hoverX} x2={hoverX} y1="30" y2="300" />}
             {cursorItems.map((item) => item.point.value === null ? null : <circle key={item.series.id} className="trend-cursor-point" cx={(new Date(item.point.timestamp).getTime() - fromMs) / Math.max(1, toMs - fromMs) * 1000} cy={300 - (item.point.value - yMin) / Math.max(.0001, yMax - yMin) * 270} r="5" style={{ fill: item.color }} />)}
             {dragStart !== null && dragCurrent !== null && <rect className="trend-selection" x={Math.min(dragStart, dragCurrent)} y="30" width={Math.abs(dragCurrent - dragStart)} height="270" />}
           </svg>
           {thresholdMarkers.map((marker) => <div key={marker.key} className={`trend-threshold-label ${marker.key}`} style={{ top: `${marker.labelY / 320 * 100}%` }}><span>{marker.label}</span><strong>{valueLabel(marker.value, primary?.unit ?? primaryOption.unit)}</strong></div>)}
           {!loading && !error && !validValues.length && <div className="trend-chart-empty"><ChartLine size={25} /><strong>Sin muestras para este periodo</strong><span>La línea aparecerá cuando el gateway envíe datos del canal.</span></div>}
-          {cursorItems.length > 0 && hoverX !== null && <div className={`trend-tooltip ${hoverX > 720 ? "align-right" : ""}`} style={{ left: `${hoverX / 10}%` }}><strong>{DATE_TIME_SECONDS.format(new Date(cursorItems[0].point.timestamp))}</strong>{cursorItems.map((item) => <span key={item.series.id}><i style={{ background: item.color }} /><b>{item.series.code}</b>{valueLabel(item.point.value, item.series.unit)}<small>{item.point.quality === "good" ? "Válida" : item.point.quality === "stale" ? "Parcial" : "Inválida"}</small></span>)}</div>}
+          {cursorItems.length > 0 && hoverX !== null && <div className={`trend-tooltip ${hoverX > 720 ? "align-right" : ""}`} style={{ left: `${hoverX / 10}%` }}><strong>{DATE_TIME_SECONDS.format(new Date(cursorItems[0].point.timestamp))}</strong>{(compareAll ? [...cursorItems].sort((a, b) => (b.point.value ?? -Infinity) - (a.point.value ?? -Infinity)) : cursorItems).map((item) => <span key={item.series.id}><i style={{ background: item.color }} /><b>{item.series.code}</b>{valueLabel(item.point.value, item.series.unit)}<small>{item.point.quality === "good" ? "Válida" : item.point.quality === "stale" ? "Parcial" : "Inválida"}</small></span>)}</div>}
         </div>
         <div className="trend-x-axis">{xTicks.map((date, index) => <span key={index}>{rangeSeconds > 7 * 86400 ? DAY_ONLY.format(date) : rangeSeconds > 86400 ? DATE_TIME.format(date) : TIME_ONLY.format(date)}</span>)}</div>
       </div>
-      <footer><div className="trend-legend">{result?.series.map((series, index) => <span key={series.id}><i style={{ background: COLORS[index] }} />{series.code} · {series.unit}</span>)}<span className="quality-legend"><i />Intervalo parcial</span><span className="quality-legend bad"><i />Muestra inválida</span></div><p>Arrastra horizontalmente sobre el gráfico para ampliar un intervalo.</p></footer>
+      <footer><div className="trend-legend">{result?.series.map((series, index) => compareAll
+          ? <button type="button" key={series.id} className={focused === series.id ? "active" : ""} onClick={() => setFocused((current) => current === series.id ? null : series.id)} title="Destacar este sensor"><i style={{ background: COLORS[index % COLORS.length] }} />{series.code}</button>
+          : <span key={series.id}><i style={{ background: COLORS[index % COLORS.length] }} />{series.code} · {series.unit}</span>)}{!compareAll && <><span className="quality-legend"><i />Intervalo parcial</span><span className="quality-legend bad"><i />Muestra inválida</span></>}</div><p>Arrastra horizontalmente sobre el gráfico para ampliar un intervalo.</p></footer>
     </article>
   </>;
 }

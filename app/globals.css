@@ -2012,6 +2012,25 @@ button.module-table-row { width: 100%; }
 .trend-chart-panel > footer { min-height: 62px; padding: 12px 20px 15px 82px; display: flex; align-items: center; justify-content: space-between; gap: 15px; border-top: 1px solid var(--surface-3); }
 .trend-legend { display: flex; align-items: center; flex-wrap: wrap; gap: 13px; }
 .trend-legend span { display: inline-flex; align-items: center; gap: 6px; color: var(--ink-2); font-size: var(--text-label); font-weight: 600; }
+.trend-legend button { min-height: 26px; padding: 0 8px; display: inline-flex; align-items: center; gap: 6px; color: var(--ink-2); background: transparent; border: 1px solid transparent; border-radius: 999px; font-size: var(--text-label); font-weight: 600; cursor: pointer; }
+.trend-legend button:hover,.trend-legend button.active { background: var(--surface-2); border-color: var(--line-strong); }
+.trend-legend button i { width: 8px; height: 8px; border-radius: 50%; }
+.trend-series-path.focused { stroke-width: 3.2; }
+.trend-series-path.ambient { stroke-dasharray: 6 5; }
+.trend-all-toggle { min-height: 42px; padding: 0 12px; display: inline-flex; align-items: center; gap: 7px; color: var(--ink-2); background: var(--surface); border: 1px solid var(--line-strong); border-radius: 8px; font-weight: 600; white-space: nowrap; cursor: pointer; }
+.trend-all-toggle.active { color: var(--accent-ink); background: var(--accent-bg); border-color: var(--accent-line); }
+.trend-deviation { padding: 10px 20px 12px; border-bottom: 1px solid var(--surface-3); }
+@media (max-width: 640px) { .trend-deviation { padding: 10px 12px; } .trend-deviation-list { grid-template-columns: repeat(auto-fill, minmax(128px, 1fr)); } .trend-deviation-list button { font-size: 12px; } }
+.trend-deviation > p { margin: 0 0 8px; color: var(--ink-2); font-size: var(--text-label); }
+.trend-deviation-list { display: grid; grid-template-columns: repeat(auto-fill, minmax(156px, 1fr)); gap: 6px; }
+.trend-deviation-list button { min-width: 0; min-height: 34px; padding: 0 7px; display: inline-flex; align-items: center; gap: 5px; white-space: nowrap; overflow: hidden; color: var(--ink-2); background: var(--surface); border: 1px solid var(--line-strong); border-radius: 8px; font-size: var(--text-label); cursor: pointer; }
+.trend-deviation-list button i { width: 8px; height: 8px; flex: 0 0 auto; border-radius: 50%; }
+.trend-deviation-list button b { color: var(--ink); font-weight: 700; }
+.trend-deviation-list button span { font-family: var(--font-plex-mono), ui-monospace, monospace; color: var(--ink); }
+.trend-deviation-list button small { margin-left: auto; color: var(--muted); font-family: var(--font-plex-mono), ui-monospace, monospace; }
+.trend-deviation-list button.outlier { border-color: #f59e0b; background: rgba(245,158,11,.1); }
+.trend-deviation-list button.outlier small { color: #b45309; font-weight: 700; }
+.trend-deviation-list button.active { border-color: var(--accent-ink); box-shadow: 0 0 0 1px var(--accent-ink) inset; }
 .trend-legend .quality-legend i { width: 12px; border-radius: 2px; background: rgba(245,158,11,.2); }
 .trend-chart-panel footer p { margin: 0; color: var(--muted); font-size: var(--text-label); }
 .trend-insight { min-height: 82px; padding: 15px 17px; display: grid; grid-template-columns: 38px minmax(0,1fr) auto; align-items: center; gap: 12px; border-color: var(--accent-line); background: linear-gradient(100deg,var(--accent-bg),var(--surface) 58%); }
