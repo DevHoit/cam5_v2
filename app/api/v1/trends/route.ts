@@ -14,6 +14,9 @@ import { inferTrendStepSeconds, resolveTrendResolution, TREND_RESOLUTIONS, trend
 
 export const dynamic = "force-dynamic";
 
+/** Canales por consulta: alcanza para comparar todas las temperaturas de un CAM-5 (12 + ambiente). */
+const MAX_TREND_CHANNELS = 16;
+
 function parseRange(request: NextRequest) {
   const now = new Date();
   const from = new Date(request.nextUrl.searchParams.get("from") || new Date(now.getTime() - 24 * 3600 * 1000).toISOString());
@@ -61,7 +64,7 @@ export async function GET(request: NextRequest) {
     if (scopes.length && !scopes.some((scope) => scope.assetId === assetId)) throw new ApiError(403, "No tienes acceso al punto de medición indicado.");
 
     const requestedCodes = [...new Set((request.nextUrl.searchParams.get("channels") || "").split(",").map((code) => code.trim().toUpperCase()).filter(Boolean))];
-    if (requestedCodes.length > 4) throw new ApiError(400, "Puedes comparar un máximo de cuatro canales.");
+    if (requestedCodes.length > MAX_TREND_CHANNELS) throw new ApiError(400, `Puedes comparar un máximo de ${MAX_TREND_CHANNELS} canales.`);
     const channelFilters = [eq(channels.assetId, assetId), eq(channels.enabled, true)];
     if (requestedCodes.length) channelFilters.push(inArray(channels.code, requestedCodes));
     const channelRows = await db.select({
@@ -78,7 +81,7 @@ export async function GET(request: NextRequest) {
       .leftJoin(alarmRules, eq(alarmRules.channelId, channels.id))
       .where(and(...channelFilters))
       .orderBy(asc(channels.displayOrder))
-      .limit(requestedCodes.length ? 4 : 1);
+      .limit(requestedCodes.length ? MAX_TREND_CHANNELS : 1);
     const channelRecords = requestedCodes.length
       ? [...channelRows].sort((a, b) => requestedCodes.indexOf(a.code) - requestedCodes.indexOf(b.code))
       : channelRows;
