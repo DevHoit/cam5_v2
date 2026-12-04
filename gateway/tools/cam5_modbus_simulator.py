@@ -15,6 +15,11 @@ Archivo de control opcional (--control), releído en cada consulta:
 - offline: acepta la conexión pero no responde, como un CAM-5 colgado (el gateway verá timeout).
 - overrides: valor crudo fijo por registro; 812 en 418 equivale a 81,2 °C en la barra L1.
 
+Lectores en varias unidades (--units 1,3): cada Unit ID de la lista responde como un lector propio,
+con sus propios valores (los overrides valen para todos). Las demás unidades devuelven la excepción
+0B (sin respuesta del dispositivo destino) o, con --absent silent, no responden. Sin --units se
+responde igual a cualquier Unit ID.
+
 Uso:
     python3 gateway/tools/cam5_modbus_simulator.py --port 5021 --name "Equipo 1"
 """
@@ -140,6 +145,13 @@ class ModbusHandler(socketserver.BaseRequestHandler):
             state.reload_control()
             if state.control["offline"]:
                 continue  # Sin respuesta: el cliente debe agotar su timeout.
+            units = getattr(self.server, "cam5_units", {})
+            if units:
+                if unit_id not in units:
+                    if self.server.cam5_absent == "exception":
+                        self._exception(transaction_id, unit_id, body[0] if body else 0, 0x0B)
+                    continue
+                state = units[unit_id]
             function = body[0]
             if function not in (3, 4) or len(body) != 5:
                 self._exception(transaction_id, unit_id, function, 1)
@@ -187,11 +199,22 @@ def main():
     parser.add_argument("--humidity-sensors", type=int, default=1, help="sensores de humedad configurados (0–8)")
     parser.add_argument("--seed", type=int, default=None)
     parser.add_argument("--control", default=None, help="archivo JSON de control (offline / overrides)")
+    parser.add_argument("--units", default=None, help="Unit ID con lector, separados por coma (p. ej. 1,3); sin esto responde a todas")
+    parser.add_argument("--absent", choices=("exception", "silent"), default="exception",
+                        help="unidades sin lector: excepción 0B o sin respuesta")
     args = parser.parse_args()
 
-    state = Cam5State(max(0, min(12, args.temperatures)), max(0, min(8, args.humidity_sensors)), args.seed, args.control)
+    temperatures, humidity = max(0, min(12, args.temperatures)), max(0, min(8, args.humidity_sensors))
+    state = Cam5State(temperatures, humidity, args.seed, args.control)
+    units = {}
+    if args.units:
+        for index, unit in enumerate(int(item) for item in args.units.split(",") if item.strip()):
+            seed = None if args.seed is None else args.seed + index
+            units[unit] = state if index == 0 else Cam5State(temperatures, humidity, seed, args.control)
     with ThreadedServer((args.host, args.port), ModbusHandler) as server:
         server.cam5_state = state
+        server.cam5_units = units
+        server.cam5_absent = args.absent
         print(f"{args.name}: Modbus TCP en {args.host}:{args.port} (registros {FIRST_REGISTER}–{LAST_REGISTER})", flush=True)
         try:
             server.serve_forever()
