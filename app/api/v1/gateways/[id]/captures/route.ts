@@ -1,6 +1,6 @@
 import type { NextRequest } from "next/server";
 import { and, desc, eq } from "drizzle-orm";
-import { captureStatus, CaptureRequestError, parseCaptureRequest } from "../../../../../../db/gateway-captures";
+import { captureStatus, CaptureRequestError, parseCaptureRequest, pruneGatewayCaptures } from "../../../../../../db/gateway-captures";
 import { auditLogs, gatewayCaptures, gateways, users } from "../../../../../../db/schema";
 import { apiErrorResponse, ApiError, requestMetadata, requireApiSession } from "../../../_lib/auth";
 
@@ -85,6 +85,7 @@ export async function POST(request: NextRequest, context: { params: Promise<{ id
       });
       return row;
     });
+    await pruneGatewayCaptures(db, gateway.id).catch(() => 0);
     return Response.json({ capture: created }, { status: 201, headers: { "Cache-Control": "no-store" } });
   } catch (error) {
     return apiErrorResponse(error);

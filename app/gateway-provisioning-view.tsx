@@ -142,6 +142,9 @@ function GatewaySoftware({ gateway, releases, canManage, onAssign }: { gateway: 
   </div>;
 }
 
+/** Igual que CAPTURE_LIMITS.retentionDays / keepLatest en db/gateway-captures.ts. */
+const CAPTURE_RETENTION_DAYS = 30;
+const CAPTURE_KEEP_LATEST = 5;
 const CAPTURE_STATUS: Record<GatewayCapture["status"], string> = {
   requested: "En curso o pendiente",
   uploaded: "Lista",
@@ -177,10 +180,13 @@ function GatewayRawCapture({ gateway }: { gateway: Gateway }) {
       setError(reason instanceof Error ? reason.message : "No fue posible pedir la captura.");
     } finally { setBusy(false); }
   };
-  const cancel = async (capture: GatewayCapture) => {
+  const remove = async (capture: GatewayCapture) => {
+    const pendingCapture = capture.status === "requested";
+    if (!pendingCapture && !window.confirm(`¿Borrar la captura del ${formatDateTime(capture.requestedAt)}? Se elimina del portal y no se puede recuperar.`)) return;
     setBusy(true);
+    setError(null);
     try { await requestProvisioning(`${base}/${capture.id}`, { method: "DELETE" }); await load(); }
-    catch (reason) { setError(reason instanceof Error ? reason.message : "No fue posible cancelar."); }
+    catch (reason) { setError(reason instanceof Error ? reason.message : pendingCapture ? "No fue posible cancelar." : "No fue posible borrar la captura."); }
     finally { setBusy(false); }
   };
   return <div className="gateway-capture">
@@ -192,11 +198,13 @@ function GatewayRawCapture({ gateway }: { gateway: Gateway }) {
       <button type="button" className="primary-button" disabled={busy} onClick={() => void start()}>{busy ? "Enviando…" : pending ? "Reemplazar" : "Iniciar captura"}</button>
     </div>
     {error && <small className="gateway-software-status err">{error}</small>}
-    {captures && captures.length > 0 && <ul className="gateway-capture-list">{captures.slice(0, 5).map((capture) => <li key={capture.id}>
+    {captures && captures.length > 0 && <ul className="gateway-capture-list">{captures.map((capture) => <li key={capture.id}>
       <span><strong>{CAPTURE_STATUS[capture.status]}</strong><small>{formatDateTime(capture.requestedAt)} · {Math.round(capture.durationSeconds / 60)} min · registros {capture.scanStart}–{capture.scanEnd}{capture.requestedBy ? ` · ${capture.requestedBy}` : ""}</small></span>
-      {capture.status === "uploaded" && <a className="secondary-button" href={`${base}/${capture.id}`} download><IconDownload size={14} /> {capture.sizeBytes ? formatKb(capture.sizeBytes) : "Descargar"}</a>}
-      {capture.status === "requested" && <button type="button" className="ghost-button" disabled={busy} onClick={() => void cancel(capture)}>Cancelar</button>}
+      <span className="gateway-capture-actions">{capture.status === "uploaded" && <a className="secondary-button" href={`${base}/${capture.id}`} download><IconDownload size={14} /> {capture.sizeBytes ? formatKb(capture.sizeBytes) : "Descargar"}</a>}
+      {capture.status === "requested" ? <button type="button" className="ghost-button" disabled={busy} onClick={() => void remove(capture)}>Cancelar</button>
+        : <button type="button" className="ghost-button" disabled={busy} title="Borrar captura" aria-label="Borrar captura" onClick={() => void remove(capture)}><IconTrash size={15} /></button>}</span>
     </li>)}</ul>}
+    {captures && captures.length > 0 && <small className="gateway-software-status">Las capturas de más de {CAPTURE_RETENTION_DAYS} días se borran solas; siempre quedan las {CAPTURE_KEEP_LATEST} más recientes.</small>}
   </div>;
 }
 
