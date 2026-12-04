@@ -271,6 +271,7 @@ El personal de HOIT pide una captura desde Configuración → Gateway → «Capt
 Mientras dura, el gateway escribe en `CAM5_STATE_DIR/capture.txt`, solo leyendo (FC03/FC04):
 
 - cada 60 s, las tramas Modbus TCP en hexadecimal (pedido `>` y respuesta `<`, cabecera MBAP + PDU) de FC03 418–522 de cada controlador, con los valores decodificados (8000/FFFF = sin dato);
+- al inicio (gateway 1.4.1+), un sondeo de Unit ID: una lectura FC03 418+81 con cada unidad 0–247 y 255 en cada IP, sin reintentos. Cada lector externo conectado al CAM-5 responde por Modbus TCP con su dirección Modbus (manual CAM Display Tool §1.1.11.3); el gateway normal lee solo la unidad configurada (1 por omisión). Las respuestas iguales a una anterior se resumen en una línea; las distintas se escriben completas con las temperaturas T1–T12. Una unidad que responde con datos propios se agrega en el portal como otro controlador con la misma IP y ese Unit ID. El primer barrido empieza al terminar el sondeo (hasta unos 4 min por controlador si las unidades vacías no responden);
 - cada 10 min, un barrido FC03 y FC04 del rango pedido; los rangos con excepción Modbus se agrupan en una línea.
 
 Al terminar sube el texto con `POST /gateway/capture?id=<uuid>` (text/plain, máx. 4 MiB) y lo borra; si no hay red reintenta cada 2 min, también después de un reinicio (`capture.ready`). El portal deja descargar el archivo desde la misma tarjeta. Una solicitud sin respuesta vence a las 6 h.

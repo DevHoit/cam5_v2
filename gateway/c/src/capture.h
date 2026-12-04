@@ -5,6 +5,8 @@
  * de un heartbeat o de un lote. Durante la duración pedida escribe en CAM5_STATE_DIR/capture.txt:
  *   - cada 60 s, las tramas Modbus TCP en hexadecimal (pedido y respuesta) de la lectura FC03 418–522
  *     de cada controlador, con los valores decodificados;
+ *   - al inicio (1.4.1+), un sondeo de Unit ID: FC03 418+81 con las unidades 0–247 y 255 de cada IP,
+ *     para encontrar los lectores externos que el CAM-5 publica con su propia dirección Modbus;
  *   - cada 10 min, un barrido de solo lectura FC03 y FC04 del rango pedido (excepciones agrupadas).
  * Al terminar sube el texto a POST /gateway/capture?id=… y lo borra. Nunca escribe en el CAM-5.
  */

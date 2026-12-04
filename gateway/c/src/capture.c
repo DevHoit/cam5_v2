@@ -27,6 +27,13 @@
 #define SNAPSHOT_COUNT 105 /* 418–522: mapa R1.6 completo */
 #define SCAN_MAX_BLOCK 125
 #define STACK_MAX 32
+/* Sondeo de Unit ID: cada lector conectado al CAM-5 responde con su dirección Modbus (manual CAM
+ * Display Tool §1.1.11.3). Se prueba 0–247 y 255 con una lectura FC03 418+81 por unidad. */
+#define PROBE_LAST_UNIT 247
+#define PROBE_EXTRA_UNIT 255
+#define PROBE_COUNT 81
+#define PROBE_MAX_DISTINCT 16
+#define PROBE_CONNECTION_LIMIT 3
 
 static const int SCAN_FUNCTIONS[2] = { 3, 4 };
 
@@ -46,6 +53,15 @@ static struct {
     double next_snapshot;
     double next_scan;
     int scans_started;
+    /* Sondeo de Unit ID (una vez por captura, antes del primer barrido) */
+    int probing;
+    int probe_dev;
+    int probe_unit;
+    int probe_conn_errors;
+    int probe_answered;
+    int probe_ndistinct;
+    int probe_distinct_unit[PROBE_MAX_DISTINCT];
+    uint16_t probe_distinct[PROBE_MAX_DISTINCT][PROBE_COUNT];
     /* Barrido en curso */
     int scanning;
     int scan_dev;
@@ -243,9 +259,15 @@ void capture_offer(const json_node *offer, const char *gateway_code, const char 
     C.scan_start = start;
     C.scan_end = end;
     C.next_snapshot = 0;
-    C.next_scan = mono_now() + FIRST_SCAN_DELAY_SECONDS;
+    C.next_scan = 0; /* se fija al terminar el sondeo de Unit ID */
     C.scans_started = 0;
     C.scanning = 0;
+    C.probing = 1;
+    C.probe_dev = 0;
+    C.probe_unit = 0;
+    C.probe_conn_errors = 0;
+    C.probe_answered = 0;
+    C.probe_ndistinct = 0;
 
     char ts[ISO_LEN + 1];
     out("# Captura cruda HoitLive Core · gateway %s · versión %s · arranque %s\n", gateway_code ? gateway_code : "?", CAM5_VERSION,
@@ -263,7 +285,11 @@ void capture_offer(const json_node *offer, const char *gateway_code, const char 
     out("# Instantánea cada %d s: FC03 %d–%d. Línea «>» = pedido, «<» = respuesta (cabecera MBAP + PDU, hexadecimal).\n",
         (int) SNAPSHOT_EVERY_SECONDS, SNAPSHOT_START, SNAPSHOT_START + SNAPSHOT_COUNT - 1);
     out("# Valores: dirección=hex decimal-con-signo; 8000 y FFFF son los códigos «sin dato» del CAM-5.\n");
-    out("# Barrido: «FCnn dirección: valores hex», o rangos con excepción Modbus (02 = dirección no disponible).\n\n");
+    out("# Barrido: «FCnn dirección: valores hex», o rangos con excepción Modbus (02 = dirección no disponible).\n");
+    out("# Sondeo de Unit ID (al inicio): FC03 %d+%d con unidades 0–%d y %d en cada IP; un lector externo del CAM-5 responde\n"
+        "#   con su dirección Modbus. Respuestas iguales a una anterior se resumen. Excepción 10/11 o MODBUS_TIMEOUT = sin lector\n"
+        "#   en esa unidad.\n\n",
+        SNAPSHOT_START, PROBE_COUNT, PROBE_LAST_UNIT, PROBE_EXTRA_UNIT);
     fflush(C.fp);
     LOGI("Captura cruda %s iniciada: %d s, barrido %d–%d en %s", C.id, duration, start, end, C.path);
 }
@@ -274,6 +300,8 @@ static void finish(const char *reason)
     long written = C.bytes;
     C.full = 0;
     C.bytes = 0; /* el pie se escribe aunque se haya alcanzado el máximo */
+    if (C.probing)
+        out("\n# Sondeo de Unit ID incompleto al terminar la captura.\n");
     if (C.scanning)
         out("\n# Barrido %d incompleto al terminar la captura.\n", C.scans_started);
     out("\n# Fin %s · %s · %ld B\n", now_iso(ts), reason, written);
@@ -452,6 +480,113 @@ static void scan_steps(const capture_target *targets, int ntargets, int register
     }
 }
 
+/* ---- Sondeo de Unit ID ------------------------------------------------- */
+
+static int same_endpoint_before(const capture_target *targets, int index)
+{
+    for (int j = 0; j < index; j++)
+        if (targets[j].mb->port == targets[index].mb->port && !strcmp(targets[j].mb->host, targets[index].mb->host))
+            return 1;
+    return 0;
+}
+
+static void probe_values(const uint16_t *values)
+{
+    for (int i = 0; i < PROBE_COUNT; i++) {
+        char value[48];
+        capture_format_value(value, sizeof(value), SNAPSHOT_START + i, values[i]);
+        out("%s%s%s", i % 6 == 0 ? "      " : "  ", value, i % 6 == 5 || i == PROBE_COUNT - 1 ? "\n" : "");
+    }
+}
+
+/* Temperaturas 418–429 en una línea, para comparar unidades de un vistazo. */
+static void probe_temperatures(const uint16_t *values)
+{
+    out("      T:");
+    for (int i = 0; i < 12; i++) {
+        if (values[i] == 0x8000)
+            out(" --");
+        else
+            out(" %.1f", (int16_t) values[i] / 10.0);
+    }
+    out("\n");
+}
+
+static void probe_finish_device(const capture_target *t)
+{
+    out("-- Fin sondeo %s: %d unidad(es) respondieron, %d respuesta(s) distinta(s)\n\n", t->code, C.probe_answered, C.probe_ndistinct);
+    C.probe_dev++;
+    C.probe_unit = 0;
+    C.probe_conn_errors = 0;
+    C.probe_answered = 0;
+    C.probe_ndistinct = 0;
+}
+
+static void probe_steps(const capture_target *targets, int ntargets, int register_offset, double began)
+{
+    char ts[ISO_LEN + 1];
+    while (C.probing && mono_now() - began < CAPTURE_TICK_BUDGET) {
+        while (C.probe_dev < ntargets && same_endpoint_before(targets, C.probe_dev))
+            C.probe_dev++;
+        if (C.probe_dev >= ntargets) {
+            out("== Fin del sondeo de Unit ID %s\n\n", now_iso(ts));
+            C.probing = 0;
+            C.next_scan = mono_now() + FIRST_SCAN_DELAY_SECONDS;
+            return;
+        }
+        const capture_target *t = &targets[C.probe_dev];
+        modbus_client *mb = t->mb;
+        if (C.probe_unit == 0)
+            out("== Sondeo de Unit ID · %s %s:%d (configurado: unidad %d) · %s\n", t->code, mb->host, mb->port, mb->unit_id, now_iso(ts));
+        int unit = C.probe_unit;
+        int configured_unit = mb->unit_id, configured_retries = mb->retries;
+        uint16_t values[PROBE_COUNT];
+        modbus_error err;
+        double t0 = mono_now();
+        /* Mismo cliente y conexión que la lectura normal; solo cambia la unidad, sin reintentos. */
+        mb->unit_id = unit;
+        mb->retries = 0;
+        int rc = modbus_read(mb, 3, SNAPSHOT_START, PROBE_COUNT, register_offset, values, &err);
+        mb->unit_id = configured_unit;
+        mb->retries = configured_retries;
+        int ms = (int) ((mono_now() - t0) * 1000);
+
+        if (rc == 0) {
+            C.probe_conn_errors = 0;
+            C.probe_answered++;
+            int same = -1;
+            for (int k = 0; k < C.probe_ndistinct && same < 0; k++)
+                if (!memcmp(C.probe_distinct[k], values, sizeof(values)))
+                    same = C.probe_distinct_unit[k];
+            if (same >= 0) {
+                out("  Unidad %3d: responde en %d ms · igual que unidad %d\n", unit, ms, same);
+            } else {
+                out("  Unidad %3d: responde en %d ms%s\n", unit, ms, unit == configured_unit ? " (la configurada)" : "");
+                probe_temperatures(values);
+                if (C.probe_ndistinct < PROBE_MAX_DISTINCT) {
+                    memcpy(C.probe_distinct[C.probe_ndistinct], values, sizeof(values));
+                    C.probe_distinct_unit[C.probe_ndistinct++] = unit;
+                    probe_values(values);
+                }
+            }
+        } else if (!strncmp(err.code, "MODBUS_EXCEPTION_", 17)) {
+            C.probe_conn_errors = 0;
+            out("  Unidad %3d: excepción %s (%d ms)\n", unit, err.code + 17, ms);
+        } else {
+            out("  Unidad %3d: %s (%d ms)\n", unit, err.code, ms);
+            if (!strcmp(err.code, "MODBUS_CONNECTION") && ++C.probe_conn_errors >= PROBE_CONNECTION_LIMIT) {
+                out("  Sondeo de %s interrumpido tras %d errores de conexión seguidos.\n", t->code, PROBE_CONNECTION_LIMIT);
+                probe_finish_device(t);
+                continue;
+            }
+        }
+        if (unit == PROBE_EXTRA_UNIT)
+            probe_finish_device(t);
+        else
+            C.probe_unit = unit == PROBE_LAST_UNIT ? PROBE_EXTRA_UNIT : unit + 1;
+    }
+}
+
 void capture_tick(const capture_target *targets, int ntargets, int register_offset, http_client *http, const char *token)
 {
     double now = mono_now();
@@ -474,7 +609,15 @@ void capture_tick(const capture_target *targets, int ntargets, int register_offs
         C.next_snapshot = now + SNAPSHOT_EVERY_SECONDS;
         snapshot(targets, ntargets, register_offset);
     }
-    if (!C.scanning && now >= C.next_scan && ntargets > 0) {
+    if (C.probing) {
+        if (ntargets > 0) {
+            probe_steps(targets, ntargets, register_offset, now);
+        } else {
+            C.probing = 0;
+            C.next_scan = now + FIRST_SCAN_DELAY_SECONDS;
+        }
+    }
+    if (!C.probing && !C.scanning && now >= C.next_scan && ntargets > 0) {
         C.next_scan = now + SCAN_EVERY_SECONDS;
         C.scanning = 1;
         C.scans_started++;
