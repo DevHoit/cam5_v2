@@ -2,6 +2,7 @@ import { and, eq, inArray, isNotNull, sql } from "drizzle-orm";
 import { evaluateAlarmReadings, evaluateStaleCommunications } from "./alarm-engine";
 import type { Cam5Database } from "./index";
 import { evaluatePointRanges } from "./point-range-alarm";
+import { isIsolatedSpike, recentSpikeHistory, SPIKE_FLAG, SPIKE_MAX_JUMP } from "./spike-filter";
 import {
   assets,
   channels,
@@ -253,7 +254,7 @@ export async function ingestMeasurements(
       minimumValue: registerDefinitions.minimumValue,
       maximumValue: registerDefinitions.maximumValue,
     }).from(registerDefinitions).where(and(inArray(registerDefinitions.modelId, modelIds), isNotNull(registerDefinitions.sourceKey))),
-    db.select({ id: channels.id, deviceId: channels.deviceId, definitionId: channels.registerDefinitionId, enabled: channels.enabled, latestAt: latestReadings.recordedAt })
+    db.select({ id: channels.id, deviceId: channels.deviceId, definitionId: channels.registerDefinitionId, enabled: channels.enabled, metric: channels.metric, latestAt: latestReadings.recordedAt })
       .from(channels)
       .leftJoin(latestReadings, eq(latestReadings.channelId, channels.id))
       .where(inArray(channels.deviceId, deviceIds)),
@@ -274,13 +275,21 @@ export async function ingestMeasurements(
       const scaled = rawValue * Number(definition.scaleFactor);
       const outsideRange = (definition.minimumValue !== null && scaled < Number(definition.minimumValue))
         || (definition.maximumValue !== null && scaled > Number(definition.maximumValue));
-      return [{ channel, scaled, outsideRange, rawValue }];
+      return [{ channel, scaled, outsideRange, rawValue, scaleFactor: Number(definition.scaleFactor), spike: false }];
     });
+    // Saltos únicos de temperatura y humedad (ver spike-filter.ts).
+    const spikeCandidates = entries.filter((entry) => entry.channel.enabled && SPIKE_MAX_JUMP[entry.channel.metric] !== undefined);
+    if (spikeCandidates.length) {
+      const scaleByChannel = new Map(spikeCandidates.map((entry) => [entry.channel.id, entry.scaleFactor]));
+      const history = await recentSpikeHistory(db, [...scaleByChannel.keys()], device.recordedAt, (channelId, raw) => raw * scaleByChannel.get(channelId)!);
+      for (const entry of spikeCandidates) entry.spike = isIsolatedSpike(entry.channel.metric, entry.scaled, device.recordedAt, history.get(entry.channel.id) ?? []);
+    }
     result.observed += entries.length;
     result.devices += 1;
 
     const storageMs = (row.storageIntervalSeconds ?? 60) * 1000 * STORAGE_TOLERANCE;
-    const due = entries.filter(({ channel }) => channel.enabled && (!channel.latestAt || device.recordedAt.getTime() - channel.latestAt.getTime() >= storageMs));
+    // Un salto se guarda siempre (como inválido): la lectura siguiente lo usa para confirmar un cambio real.
+    const due = entries.filter(({ channel, spike }) => channel.enabled && (spike || !channel.latestAt || device.recordedAt.getTime() - channel.latestAt.getTime() >= storageMs));
 
     const stored = await db.transaction(async (tx) => {
       if (due.length) {
@@ -296,8 +305,8 @@ export async function ingestMeasurements(
           completedAt: device.recordedAt,
           expectedRegisters: due.length,
           receivedRegisters: due.length,
-          goodRegisters: due.filter((entry) => !entry.outsideRange).length,
-          badRegisters: due.filter((entry) => entry.outsideRange).length,
+          goodRegisters: due.filter((entry) => !entry.outsideRange && !entry.spike).length,
+          badRegisters: due.filter((entry) => entry.outsideRange || entry.spike).length,
           success: true,
         }).onConflictDoNothing({ target: [ingestionBatches.gatewayId, ingestionBatches.batchKey] }).returning({ id: ingestionBatches.id });
         if (!batch) return null;
@@ -308,9 +317,9 @@ export async function ingestMeasurements(
           recordedAt: device.recordedAt,
           receivedAt,
           rawValue: Number.isSafeInteger(entry.rawValue) && Math.abs(entry.rawValue) <= 2_147_483_647 ? entry.rawValue : null,
-          value: entry.outsideRange ? null : String(entry.scaled),
-          quality: (entry.outsideRange ? "bad" : "good") as "bad" | "good",
-          qualityFlags: entry.outsideRange ? ["over_range"] : [],
+          value: entry.outsideRange || entry.spike ? null : String(entry.scaled),
+          quality: (entry.outsideRange || entry.spike ? "bad" : "good") as "bad" | "good",
+          qualityFlags: [...(entry.outsideRange ? ["over_range"] : []), ...(entry.spike ? [SPIKE_FLAG] : [])],
           sequence: payload.sequence,
         }))).returning();
         await tx.insert(latestReadings).values(inserted.map((reading) => ({
@@ -351,7 +360,8 @@ export async function ingestMeasurements(
     result.stored += stored;
 
     const pending = evaluations.get(row.assetId) ?? [];
-    pending.push(...entries.filter((entry) => entry.channel.enabled).map((entry) => ({
+    // Un salto único no cuenta para las alarmas.
+    pending.push(...entries.filter((entry) => entry.channel.enabled && !entry.spike).map((entry) => ({
       channelId: entry.channel.id,
       value: entry.outsideRange ? null : entry.scaled,
       quality: (entry.outsideRange ? "bad" : "good") as "bad" | "good",
