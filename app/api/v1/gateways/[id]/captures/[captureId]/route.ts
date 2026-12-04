@@ -1,7 +1,8 @@
 import type { NextRequest } from "next/server";
 import { and, eq } from "drizzle-orm";
-import { gatewayCaptures, gateways } from "../../../../../../../db/schema";
-import { apiErrorResponse, ApiError, requireApiSession } from "../../../../_lib/auth";
+import { captureStatus } from "../../../../../../../db/gateway-captures";
+import { auditLogs, gatewayCaptures, gateways } from "../../../../../../../db/schema";
+import { apiErrorResponse, ApiError, requestMetadata, requireApiSession } from "../../../../_lib/auth";
 
 export const dynamic = "force-dynamic";
 
@@ -17,6 +18,8 @@ async function captureOfActiveSite(request: NextRequest, context: { params: Prom
     status: gatewayCaptures.status,
     content: gatewayCaptures.content,
     requestedAt: gatewayCaptures.requestedAt,
+    sizeBytes: gatewayCaptures.sizeBytes,
+    gatewayId: gateways.id,
     gatewayCode: gateways.code,
   }).from(gatewayCaptures)
     .innerJoin(gateways, eq(gateways.id, gatewayCaptures.gatewayId))
@@ -45,13 +48,32 @@ export async function GET(request: NextRequest, context: { params: Promise<{ id:
   }
 }
 
-/** Cancela una captura que el gateway aún no entregó. */
+/**
+ * Una captura que el gateway aún puede entregar se cancela; una terminada, cancelada o vencida se
+ * borra del portal (el gateway ya no guarda nada: borra su archivo al subirlo).
+ */
 export async function DELETE(request: NextRequest, context: { params: Promise<{ id: string; captureId: string }> }) {
   try {
-    const { db, capture } = await captureOfActiveSite(request, context);
-    if (capture.status !== "requested") throw new ApiError(409, "Solo se puede cancelar una captura pendiente.");
-    await db.update(gatewayCaptures).set({ status: "cancelled", completedAt: new Date() }).where(eq(gatewayCaptures.id, capture.id));
-    return Response.json({ status: "cancelled" }, { headers: { "Cache-Control": "no-store" } });
+    const { db, user, capture } = await captureOfActiveSite(request, context);
+    if (captureStatus(capture) === "requested") {
+      await db.update(gatewayCaptures).set({ status: "cancelled", completedAt: new Date() }).where(eq(gatewayCaptures.id, capture.id));
+      return Response.json({ status: "cancelled" }, { headers: { "Cache-Control": "no-store" } });
+    }
+    const metadata = requestMetadata(request);
+    await db.transaction(async (tx) => {
+      await tx.delete(gatewayCaptures).where(eq(gatewayCaptures.id, capture.id));
+      await tx.insert(auditLogs).values({
+        siteId: user.siteId,
+        actorUserId: user.id,
+        action: "gateway.capture_delete",
+        resourceType: "gateway",
+        resourceId: capture.gatewayId,
+        ipAddress: metadata.ipAddress,
+        userAgent: metadata.userAgent,
+        before: { code: capture.gatewayCode, captureId: capture.id, status: capture.status, sizeBytes: capture.sizeBytes },
+      });
+    });
+    return Response.json({ status: "deleted" }, { headers: { "Cache-Control": "no-store" } });
   } catch (error) {
     return apiErrorResponse(error);
   }

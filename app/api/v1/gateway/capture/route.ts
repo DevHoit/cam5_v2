@@ -1,6 +1,6 @@
 import type { NextRequest } from "next/server";
 import { and, eq } from "drizzle-orm";
-import { CAPTURE_LIMITS } from "../../../../../db/gateway-captures";
+import { CAPTURE_LIMITS, pruneGatewayCaptures } from "../../../../../db/gateway-captures";
 import { gatewayCaptures } from "../../../../../db/schema";
 import { apiErrorResponse, ApiError } from "../../_lib/auth";
 import { requireGatewayCredential } from "../_lib/auth";
@@ -35,6 +35,7 @@ export async function POST(request: NextRequest) {
     // El texto se guarda sin bytes nulos (Postgres no los admite en text).
     await db.update(gatewayCaptures).set({ status: "uploaded", completedAt: new Date(), sizeBytes, content: content.replace(/\u0000/g, "") })
       .where(eq(gatewayCaptures.id, id));
+    await pruneGatewayCaptures(db, credential.gatewayId).catch(() => 0);
     return Response.json({ status: "accepted", sizeBytes }, { headers: { "Cache-Control": "no-store" } });
   } catch (error) {
     return apiErrorResponse(error);
