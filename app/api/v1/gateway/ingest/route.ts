@@ -1,6 +1,7 @@
 import type { NextRequest } from "next/server";
 import { and, eq, inArray, max, sql } from "drizzle-orm";
 import { evaluateAlarmReadings, evaluateStaleCommunications } from "../../../../../db/alarm-engine";
+import { isIsolatedSpike, recentSpikeHistory, SPIKE_FLAG, SPIKE_MAX_JUMP } from "../../../../../db/spike-filter";
 import { pendingCaptureOffer } from "../../../../../db/gateway-captures";
 import { evaluateTemperatureDelta } from "../../../../../db/temperature-delta-alarm";
 import {
@@ -183,6 +184,11 @@ function parsePayload(value: unknown, now: Date): IngestionPayload {
 type GatewayContext = Awaited<ReturnType<typeof requireGatewayCredential>>;
 type IngestResult = { httpStatus: number; body: Record<string, unknown> };
 
+function scaledValue(definition: { dataType: string | null; scaleFactor: string }, rawValue: number) {
+  const signedRaw = definition.dataType === "int16" && rawValue > 32767 ? rawValue - 65536 : rawValue;
+  return signedRaw * Number(definition.scaleFactor);
+}
+
 async function ingestOne({ db, credential }: GatewayContext, value: unknown, receivedAt: Date): Promise<IngestResult> {
     const payload = parsePayload(value, receivedAt);
     if (payload.gateway.code !== credential.gatewayCode) throw new ApiError(403, "El código del gateway no corresponde a la credencial utilizada.");
@@ -225,6 +231,7 @@ async function ingestOne({ db, credential }: GatewayContext, value: unknown, rec
       maximumValue: registerDefinitions.maximumValue,
       channelId: channels.id,
       channelEnabled: channels.enabled,
+      channelMetric: channels.metric,
     }).from(registerDefinitions)
       .leftJoin(channels, and(eq(channels.deviceId, device.id), eq(channels.registerDefinitionId, registerDefinitions.id)))
       .where(eq(registerDefinitions.modelId, device.modelId));
@@ -234,16 +241,32 @@ async function ingestOne({ db, credential }: GatewayContext, value: unknown, rec
 
     const transformed = payload.readings.map((reading) => {
       const definition = catalogByRegister.get(reading.register)!;
-      const flags = new Set<QualityFlag>(reading.flags);
+      const flags = new Set<QualityFlag | typeof SPIKE_FLAG>(reading.flags);
       const isErrorCode = definition.errorRawValue !== null && reading.rawValue === definition.errorRawValue;
-      const signedRaw = definition.dataType === "int16" && reading.rawValue > 32767 ? reading.rawValue - 65536 : reading.rawValue;
-      const scaled = signedRaw * Number(definition.scaleFactor);
+      const scaled = scaledValue(definition, reading.rawValue);
       const outsideRange = (definition.minimumValue !== null && scaled < Number(definition.minimumValue)) || (definition.maximumValue !== null && scaled > Number(definition.maximumValue));
       if (outsideRange) flags.add("over_range");
       const quality: InputQuality = isErrorCode || outsideRange || flags.has("communication_lost") ? "bad" : reading.quality;
       const value = quality === "bad" ? null : scaled;
-      return { reading, definition, flags: Array.from(flags), quality, value };
+      return { reading, definition, flags: Array.from(flags), quality, value, scaled, isErrorCode };
     });
+
+    // Saltos únicos de temperatura y humedad: la lectura queda inválida salvo que la siguiente confirme el nivel.
+    // Un valor aislado fuera del rango del sensor también es un salto (no abre alarma de calidad de datos).
+    const spikeCandidates = transformed.filter((entry) => entry.definition.channelId && entry.definition.channelEnabled
+      && (entry.quality === "good" || (entry.flags.includes("over_range") && !entry.isErrorCode && !entry.flags.includes("communication_lost")))
+      && entry.definition.channelMetric && SPIKE_MAX_JUMP[entry.definition.channelMetric] !== undefined);
+    if (spikeCandidates.length) {
+      const definitionByChannel = new Map(spikeCandidates.map((entry) => [entry.definition.channelId!, entry.definition]));
+      const history = await recentSpikeHistory(db, [...definitionByChannel.keys()], payload.poll.completedAt,
+        (channelId, rawValue) => scaledValue(definitionByChannel.get(channelId)!, rawValue));
+      for (const entry of spikeCandidates) {
+        if (!isIsolatedSpike(entry.definition.channelMetric!, entry.scaled, entry.reading.recordedAt, history.get(entry.definition.channelId!) ?? [])) continue;
+        entry.quality = "bad";
+        entry.value = null;
+        entry.flags = [...entry.flags, SPIKE_FLAG];
+      }
+    }
 
     const complete = !payload.poll.error && transformed.length === payload.poll.expectedRegisters;
     const storageIntervalMs = (device.storageIntervalSeconds ?? 60) * 1_000;
@@ -404,8 +427,9 @@ async function ingestOne({ db, credential }: GatewayContext, value: unknown, rec
 
     let alarmEvaluation = { opened: 0, updated: 0, resolved: 0 };
     try {
+      // Un salto único no cuenta para las alarmas: el canal conserva su estado hasta la lectura siguiente.
       alarmEvaluation = await evaluateAlarmReadings(db, device.assetId, transformed
-        .filter((entry) => entry.definition.channelId && entry.definition.channelEnabled)
+        .filter((entry) => entry.definition.channelId && entry.definition.channelEnabled && !entry.flags.includes(SPIKE_FLAG))
         .map((entry) => ({
           channelId: entry.definition.channelId!,
           value: entry.definition.channelEnabled ? entry.value : null,
