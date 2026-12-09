@@ -85,7 +85,7 @@ export async function listHistoryColumns(db: Cam5Database, assetId: string, user
     deviceId: channels.deviceId,
     role: channels.role,
   }).from(channels)
-    .leftJoin(alarmRules, eq(alarmRules.channelId, channels.id))
+    .leftJoin(alarmRules, and(eq(alarmRules.channelId, channels.id), eq(alarmRules.enabled, true)))
     .leftJoin(userChannelPreferences, and(eq(userChannelPreferences.channelId, channels.id), eq(userChannelPreferences.userId, userId)))
     .where(and(eq(channels.assetId, assetId), eq(channels.enabled, true)))
     .orderBy(asc(channels.displayOrder), asc(channels.code));

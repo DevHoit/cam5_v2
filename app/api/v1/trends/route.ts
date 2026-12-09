@@ -78,7 +78,7 @@ export async function GET(request: NextRequest) {
       warningThreshold: alarmRules.warningThreshold,
       criticalThreshold: alarmRules.criticalThreshold,
     }).from(channels)
-      .leftJoin(alarmRules, eq(alarmRules.channelId, channels.id))
+      .leftJoin(alarmRules, and(eq(alarmRules.channelId, channels.id), eq(alarmRules.enabled, true)))
       .where(and(...channelFilters))
       .orderBy(asc(channels.displayOrder))
       .limit(requestedCodes.length ? MAX_TREND_CHANNELS : 1);

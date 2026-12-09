@@ -153,10 +153,11 @@ const ambientChannels: Cam5OperationalChannel[] = Array.from({ length: 8 }, (_, 
  * de descarga se evalúan sobre φ; α y β quedan para gráficos y para alarmas que se activen a mano.
  */
 export const DISCHARGE_TREND_DEFAULTS = { phiWarning: 50, phiCritical: 100, levelWarning: 40, levelCritical: 60 };
+// φ primero: es la que alarma. Nombres cortos para que se lean completos en las tablas.
 const trendKinds = [
-  { metric: "alpha" as const, code: "A", label: "promedio corto (α)", offset: 0 },
-  { metric: "beta" as const, code: "B", label: "línea base (β)", offset: 8 },
-  { metric: "phi" as const, code: "F", label: "tendencia (φ)", offset: 16 },
+  { metric: "phi" as const, code: "F", label: "Tendencia φ", offset: 16 },
+  { metric: "beta" as const, code: "B", label: "Línea base β", offset: 8 },
+  { metric: "alpha" as const, code: "A", label: "Promedio corto α", offset: 0 },
 ];
 const dischargeTrendChannels: Cam5OperationalChannel[] = trendKinds.flatMap((kind) => (["SD", "PD"] as const).flatMap((type, typeIndex) =>
   Array.from({ length: 4 }, (_, index) => {
@@ -166,7 +167,7 @@ const dischargeTrendChannels: Cam5OperationalChannel[] = trendKinds.flatMap((kin
     return {
       id: `${type}${channel}${kind.code}`,
       sourceId: `UHF-${String(channel).padStart(2, "0")}`,
-      label: `${type === "PD" ? "Descarga parcial" : "Descarga superficial"} UHF ${String(channel).padStart(2, "0")} · ${kind.label}`,
+      label: `${kind.label} · ${type} UHF ${String(channel).padStart(2, "0")}`,
       zone: dischargeLocations[index],
       unit: "idx",
       metric: kind.metric,
