@@ -197,6 +197,13 @@
       "when": 1796223242106,
       "tag": "0027_gateway_captures",
       "breakpoints": true
+    },
+    {
+      "idx": 28,
+      "version": "7",
+      "when": 1796800000000,
+      "tag": "0028_discharge_trend_alarms",
+      "breakpoints": true
     }
   ]
 }

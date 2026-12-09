@@ -6,11 +6,13 @@ export type Cam5OperationalChannel = {
   label: string;
   zone: string;
   unit: string;
-  metric: "temperature" | "ambient" | "humidity" | "pd" | "sd";
+  metric: "temperature" | "ambient" | "humidity" | "pd" | "sd" | "alpha" | "beta" | "phi";
   warningDefault: number;
   criticalDefault: number;
   nativeRegister: number;
   configured: boolean;
+  /** Regla de alarma habilitada al crear el canal; por omisión, igual que configured. */
+  alarmEnabled?: boolean;
 };
 
 export type Cam5RegisterDefinition = {
@@ -87,6 +89,8 @@ const surfaceDischargeChannels: Cam5OperationalChannel[] = Array.from({ length: 
     criticalDefault: 40,
     nativeRegister: 445 + channel,
     configured,
+    // El valor instantáneo no alarma: el manual del CAM-5 pide usar la tendencia (φ) para eso.
+    alarmEnabled: false,
   };
 });
 
@@ -104,6 +108,7 @@ const partialDischargeChannels: Cam5OperationalChannel[] = Array.from({ length: 
     criticalDefault: 60,
     nativeRegister: 449 + channel,
     configured,
+    alarmEnabled: false,
   };
 });
 
@@ -142,12 +147,44 @@ const ambientChannels: Cam5OperationalChannel[] = Array.from({ length: 8 }, (_, 
   };
 });
 
+/**
+ * Tendencias que calcula el CAM-5 por puerto UHF (registros 499–522): α = promedio exponencial de corto
+ * plazo (≈ 24 h), β = línea base de largo plazo (≈ 7 días) y φ = tasa de aumento normalizada. Las alarmas
+ * de descarga se evalúan sobre φ; α y β quedan para gráficos y para alarmas que se activen a mano.
+ */
+export const DISCHARGE_TREND_DEFAULTS = { phiWarning: 50, phiCritical: 100, levelWarning: 40, levelCritical: 60 };
+const trendKinds = [
+  { metric: "alpha" as const, code: "A", label: "promedio corto (α)", offset: 0 },
+  { metric: "beta" as const, code: "B", label: "línea base (β)", offset: 8 },
+  { metric: "phi" as const, code: "F", label: "tendencia (φ)", offset: 16 },
+];
+const dischargeTrendChannels: Cam5OperationalChannel[] = trendKinds.flatMap((kind) => (["SD", "PD"] as const).flatMap((type, typeIndex) =>
+  Array.from({ length: 4 }, (_, index) => {
+    const channel = index + 1;
+    const configured = channel <= 2;
+    const phi = kind.metric === "phi";
+    return {
+      id: `${type}${channel}${kind.code}`,
+      sourceId: `UHF-${String(channel).padStart(2, "0")}`,
+      label: `${type === "PD" ? "Descarga parcial" : "Descarga superficial"} UHF ${String(channel).padStart(2, "0")} · ${kind.label}`,
+      zone: dischargeLocations[index],
+      unit: "idx",
+      metric: kind.metric,
+      warningDefault: phi ? DISCHARGE_TREND_DEFAULTS.phiWarning : DISCHARGE_TREND_DEFAULTS.levelWarning,
+      criticalDefault: phi ? DISCHARGE_TREND_DEFAULTS.phiCritical : DISCHARGE_TREND_DEFAULTS.levelCritical,
+      nativeRegister: 499 + kind.offset + typeIndex * 4 + index,
+      configured,
+      alarmEnabled: configured && phi,
+    };
+  })));
+
 export const cam5OperationalChannels: Cam5OperationalChannel[] = [
   ...temperatureChannels,
   ...partialDischargeChannels,
   ...surfaceDischargeChannels,
   ...humidityChannels,
   ...ambientChannels,
+  ...dischargeTrendChannels,
 ];
 
 const registerDefinition = (
