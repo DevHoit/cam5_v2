@@ -97,6 +97,21 @@ test("the migration adds the trend channels to existing CAM5s and retires instan
     const again = await db.select({ id: schema.channels.id }).from(schema.channels)
       .where(and(eq(schema.channels.deviceId, device.id), inArray(schema.channels.metric, ["alpha", "beta", "phi"])));
     assert.equal(again.length, 24, "running it twice adds nothing");
+
+    // 0029: nombres cortos, φ primero y los nombres editados a mano se respetan.
+    await db.update(schema.channels).set({ name: "Mi nombre" }).where(and(eq(schema.channels.deviceId, device.id), eq(schema.channels.code, "SD1B")));
+    const renames = await readFile(new URL("../drizzle/0029_discharge_trend_names.sql", import.meta.url), "utf8");
+    await client.exec(renames.replaceAll("--> statement-breakpoint", ""));
+    const named = new Map((await db.select({ code: schema.channels.code, name: schema.channels.name, order: schema.channels.displayOrder }).from(schema.channels)
+      .where(eq(schema.channels.deviceId, device.id))).map((row) => [row.code, row]));
+    assert.equal(named.get("PD1F")?.name, "Tendencia φ · PD UHF 01");
+    assert.equal(named.get("SD2A")?.name, "Promedio corto α · SD UHF 02");
+    assert.equal(named.get("SD1B")?.name, "Mi nombre");
+    const expected = new Map(cam5OperationalChannels.map((channel, index) => [channel.id, { name: channel.label, order: index }]));
+    for (const code of ["PD1F", "SD3F", "PD1B", "PD4A"]) {
+      assert.equal(named.get(code)?.name, expected.get(code)?.name, `${code} matches a freshly provisioned CAM5`);
+      assert.equal(named.get(code)?.order, expected.get(code)?.order, `${code} order matches a freshly provisioned CAM5`);
+    }
   } finally {
     await client.close();
   }

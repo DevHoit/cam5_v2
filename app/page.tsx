@@ -344,7 +344,7 @@ function useSensorData(override?: PortalTelemetryState) {
       warning: live.warningThreshold,
       critical: live.criticalThreshold,
       state: live.severity,
-      threshold: activeThreshold === null ? "Sin umbral" : `${activeThreshold} ${live.unit}`,
+      threshold: activeThreshold === null ? "Sin alarma" : `${activeThreshold} ${live.unit}`,
       quality,
       trend: telemetryAge(live.recordedAt),
       nativeRegister: live.register,
@@ -680,7 +680,7 @@ function PointChannelRow({ sensor, series, onOpen }: { sensor: PortalSensor; ser
   const reference = sensor.critical ?? sensor.warning;
   const percent = fresh && reference ? Math.round(sensor.numericValue! / reference * 100) : null;
   const warningPercent = sensor.warning !== null && reference ? sensor.warning / reference * 100 : null;
-  const limits = [sensor.warning !== null ? `Advertencia ${sensor.warning}` : null, sensor.critical !== null ? `Crítico ${sensor.critical}` : null].filter(Boolean).join(" · ") || "Sin umbrales";
+  const limits = [sensor.warning !== null ? `Advertencia ${sensor.warning}` : null, sensor.critical !== null ? `Crítico ${sensor.critical}` : null].filter(Boolean).join(" · ") || "Sin alarma";
   const state = !fresh ? (sensor.recordedAt ? `Sin dato · ${formatRelativeTime(sensor.recordedAt).replace(/^Hace /, "")}` : "Sin lecturas") : sensor.state === "critical" ? "Crítico" : sensor.state === "warning" ? "Advertencia" : "Normal";
   return <button type="button" role="row" className={`point-row tone-${tone}`} onClick={onOpen} aria-label={`${sensor.id} ${sensor.label}: ${fresh ? `${sensor.value} ${sensor.unit}` : "sin dato vigente"}, ${state}. Abrir tendencia`}>
     <span role="cell" className="point-channel"><strong>{sensor.id} <span>{sensor.label}</span></strong><small>{sensor.zone}</small></span>
@@ -713,7 +713,7 @@ function CabinetView({ onOpenTrend }: { onOpenTrend: (id: string) => void }) {
   const overallState: SensorState | "loading" | "waiting" | "offline" | "error" = !telemetry && telemetryState.status === "loading" ? "loading" : !telemetry && telemetryState.status === "error" ? "error" : telemetry?.gateway?.state !== "online" ? "offline" : !hasMeasurements ? "waiting" : conditionState;
   const zoneCount = new Set(visibleSensors.map((sensor) => sensor.zone)).size;
   const hiddenChannels = activeSensors.length - visibleSensors.length;
-  const thresholdText = (sensor: PortalSensor) => [sensor.warning !== null ? `Advertencia ${sensor.warning} ${sensor.unit}` : null, sensor.critical !== null ? `Crítico ${sensor.critical} ${sensor.unit}` : null].filter(Boolean).join(" · ") || "Sin umbrales";
+  const thresholdText = (sensor: PortalSensor) => [sensor.warning !== null ? `Advertencia ${sensor.warning} ${sensor.unit}` : null, sensor.critical !== null ? `Crítico ${sensor.critical} ${sensor.unit}` : null].filter(Boolean).join(" · ") || "Sin alarma";
   const SelectedIcon = selected && (selected.metric === "temperature" || selected.metric === "ambient") ? Thermometer : selected?.metric === "humidity" ? Droplets : Activity;
   const selectedDisplayState: SensorState | "offline" = selected?.quality === "Válida" ? selected.state : "offline";
   const selectedStateLabel = selected?.quality === "Válida" ? selected.state === "critical" ? "Crítico" : selected.state === "warning" ? "Advertencia" : "Normal" : selected?.quality ?? "Sin lectura";

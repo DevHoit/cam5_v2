@@ -88,7 +88,7 @@ export async function GET(request: NextRequest) {
       .innerJoin(devices, eq(devices.id, channels.deviceId))
       .leftJoin(physicalInputs, eq(physicalInputs.id, channels.physicalInputId))
       .leftJoin(latestReadings, eq(latestReadings.channelId, channels.id))
-      .leftJoin(alarmRules, eq(alarmRules.channelId, channels.id))
+      .leftJoin(alarmRules, and(eq(alarmRules.channelId, channels.id), eq(alarmRules.enabled, true)))
       .leftJoin(userChannelPreferences, and(eq(userChannelPreferences.channelId, channels.id), eq(userChannelPreferences.userId, user.id)))
       .where(eq(channels.assetId, point.id))
       .orderBy(channels.displayOrder);

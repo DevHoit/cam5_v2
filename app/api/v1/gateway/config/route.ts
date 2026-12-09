@@ -58,7 +58,7 @@ export async function GET(request: NextRequest) {
           staleAfterSeconds: alarmRules.staleAfterSeconds,
         }).from(channels)
           .innerJoin(registerDefinitions, eq(registerDefinitions.id, channels.registerDefinitionId))
-          .leftJoin(alarmRules, eq(alarmRules.channelId, channels.id))
+          .leftJoin(alarmRules, and(eq(alarmRules.channelId, channels.id), eq(alarmRules.enabled, true)))
           .where(eq(channels.deviceId, device.id))
           .orderBy(channels.displayOrder),
         db.select({ version: configurationSnapshots.version, checksumSha256: configurationSnapshots.checksumSha256, createdAt: configurationSnapshots.createdAt })
