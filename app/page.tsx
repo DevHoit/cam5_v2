@@ -313,7 +313,10 @@ function useSensorData(override?: PortalTelemetryState) {
         : live.metric === "humidity" ? { type: "Humedad", metric: "humidity" as const }
           : live.metric === "partial_discharge" ? { type: "Descarga parcial", metric: "pd" as const }
             : live.metric === "surface_discharge" ? { type: "Descarga superficial", metric: "sd" as const }
-              : { type: live.metricName ?? "Medición", metric: "other" as const };
+              // Tendencias α/β/φ del CAM5: van con las descargas de su tipo (código PD…/SD…).
+              : (live.metric === "alpha" || live.metric === "beta" || live.metric === "phi") && /^(PD|SD)\d/.test(live.code)
+                ? { type: `${live.code.startsWith("PD") ? "Descarga parcial" : "Descarga superficial"} · ${live.metricName ?? live.metric}`, metric: live.code.startsWith("PD") ? "pd" as const : "sd" as const }
+                : { type: live.metricName ?? "Medición", metric: "other" as const };
     const activeThreshold = live.severity === "critical" ? live.criticalThreshold : live.warningThreshold;
     const quality = !live.enabled
       ? "Deshabilitado"

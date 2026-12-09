@@ -21,9 +21,9 @@ test("provisions a second CAM5 controller with the standard inputs, channels, ru
       "the same host, port and Unit ID cannot be registered twice",
     );
 
-    assert.deepEqual(await provisionCam5Device(db, { id: device.id, assetId: point.id, modelId: model.id }), { inputs: 24, channels: 36 });
+    assert.deepEqual(await provisionCam5Device(db, { id: device.id, assetId: point.id, modelId: model.id }), { inputs: 24, channels: 60 });
     await db.update(schema.channels).set({ name: "Barra L1 equipo 2" }).where(and(eq(schema.channels.deviceId, device.id), eq(schema.channels.code, "T01")));
-    assert.deepEqual(await provisionCam5Device(db, { id: device.id, assetId: point.id, modelId: model.id }), { inputs: 24, channels: 36 });
+    assert.deepEqual(await provisionCam5Device(db, { id: device.id, assetId: point.id, modelId: model.id }), { inputs: 24, channels: 60 });
 
     const countFor = async (table: typeof schema.relayConfigurations | typeof schema.commissioningItems) =>
       (await db.select({ value: count() }).from(table).where(eq(table.deviceId, device.id)))[0].value;
@@ -32,7 +32,7 @@ test("provisions a second CAM5 controller with the standard inputs, channels, ru
     const rules = await db.select({ value: count() }).from(schema.alarmRules)
       .innerJoin(schema.channels, eq(schema.channels.id, schema.alarmRules.channelId))
       .where(eq(schema.channels.deviceId, device.id));
-    assert.equal(rules[0].value, 36);
+    assert.equal(rules[0].value, 60);
     const [renamed] = await db.select().from(schema.channels).where(and(eq(schema.channels.deviceId, device.id), eq(schema.channels.code, "T01")));
     assert.equal(renamed.name, "Barra L1 equipo 2", "re-provisioning must not overwrite field edits");
     assert.equal(renamed.assetId, point.id);

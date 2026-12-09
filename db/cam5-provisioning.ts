@@ -20,6 +20,7 @@ function channelMetric(metric: (typeof cam5OperationalChannels)[number]["metric"
   if (metric === "humidity") return "humidity";
   if (metric === "pd") return "partial_discharge";
   if (metric === "sd") return "surface_discharge";
+  if (metric === "alpha" || metric === "beta" || metric === "phi") return metric;
   return "temperature";
 }
 
@@ -35,7 +36,7 @@ function physicalInputCode(sourceId: string): string {
 
 /**
  * Crea la configuración operativa estándar de un controlador CAM5: 24 entradas físicas,
- * 36 canales con sus reglas de alarma, 6 relés y el checklist de puesta en marcha.
+ * 60 canales con sus reglas de alarma, 6 relés y el checklist de puesta en marcha.
  * Es idempotente: no duplica ni sobrescribe lo que ya exista para el equipo.
  */
 export async function provisionCam5Device(tx: Cam5Executor, device: { id: string; assetId: string; modelId: string }) {
@@ -88,7 +89,7 @@ export async function provisionCam5Device(tx: Cam5Executor, device: { id: string
     }).onConflictDoNothing({ target: [channels.deviceId, channels.code] });
   }
   const channelRows = await tx.select().from(channels).where(eq(channels.deviceId, device.id));
-  if (channelRows.length !== 36) throw new Error(`El portal debe exponer 36 señales operativas; se encontraron ${channelRows.length}.`);
+  if (channelRows.length !== cam5OperationalChannels.length) throw new Error(`El portal debe exponer ${cam5OperationalChannels.length} señales operativas; se encontraron ${channelRows.length}.`);
   const channelByCode = new Map(channelRows.map((channel) => [channel.code, channel]));
 
   for (const channel of cam5OperationalChannels) {
@@ -96,10 +97,10 @@ export async function provisionCam5Device(tx: Cam5Executor, device: { id: string
     if (!storedChannel) continue;
     await tx.insert(alarmRules).values({
       channelId: storedChannel.id,
-      enabled: channel.configured,
+      enabled: channel.alarmEnabled ?? channel.configured,
       warningThreshold: String(channel.warningDefault),
       criticalThreshold: String(channel.criticalDefault),
-      hysteresis: channel.metric === "humidity" ? "2" : channel.metric === "pd" || channel.metric === "sd" ? "5" : "1",
+      hysteresis: channel.metric === "humidity" ? "2" : channel.metric === "pd" || channel.metric === "sd" || channel.metric === "alpha" || channel.metric === "beta" || channel.metric === "phi" ? "5" : "1",
       activationSamples: 3,
       recoverySamples: 3,
       staleAfterSeconds: 180,
