@@ -113,6 +113,7 @@ type ConfigurationData = {
     recoverySamples: number | null;
     staleAfterSeconds: number | null;
     ruleId: string | null;
+    alarmEnabled: boolean | null;
   }>;
   registers: Array<{
     id: string;
@@ -161,7 +162,10 @@ const protocolLabel = (protocol: string) => PROTOCOL_LABELS[protocol] ?? protoco
 const deviceAddress = (device: PointDevice) => device.protocol === "modbus_rtu" ? `Dirección Modbus ${device.unitId}` : device.protocol === "ble" ? `MAC ${device.externalId ?? "—"}` : device.externalId ?? "—";
 const intervalLabel = (seconds: number | null) => seconds === null ? "—" : seconds < 60 ? `${seconds} s` : seconds % 60 === 0 ? `${seconds / 60} min` : `${seconds} s`;
 type ChannelDraft = {
+  name: string;
+  zone: string;
   enabled: boolean;
+  alarmEnabled: boolean;
   warningThreshold: string;
   criticalThreshold: string;
   hysteresis: string;
@@ -211,7 +215,10 @@ function age(value: string | null) {
 
 function channelDrafts(data: ConfigurationData) {
   return Object.fromEntries(data.channels.map((channel) => [channel.id, {
+    name: channel.name,
+    zone: channel.zone ?? "",
     enabled: channel.enabled,
+    alarmEnabled: channel.alarmEnabled !== false,
     warningThreshold: channel.warningThreshold === null ? "" : String(channel.warningThreshold),
     criticalThreshold: channel.criticalThreshold === null ? "" : String(channel.criticalThreshold),
     hysteresis: String(channel.hysteresis),
@@ -325,6 +332,9 @@ export function SettingsView({
     const draft = drafts[channel.id];
     if (!draft) return false;
     return draft.enabled !== channel.enabled
+      || draft.alarmEnabled !== (channel.alarmEnabled !== false)
+      || draft.name !== channel.name
+      || draft.zone !== (channel.zone ?? "")
       || draft.warningThreshold !== String(channel.warningThreshold ?? "")
       || draft.criticalThreshold !== String(channel.criticalThreshold ?? "")
       || draft.hysteresis !== String(channel.hysteresis)
@@ -397,7 +407,16 @@ export function SettingsView({
     } else submit();
   };
 
-  const updateChannel = (id: string, field: keyof ChannelDraft, value: string | boolean) => setDrafts((current) => ({ ...current, [id]: { ...current[id], [field]: value } }));
+  const updateChannel = (id: string, field: keyof ChannelDraft, value: string | boolean) => setDrafts((current) => {
+    const next = { ...current[id], [field]: value };
+    // Al activar el monitoreo, la alarma se activa con él, salvo en las descargas instantáneas y los promedios
+    // α/β del CAM5, que solo se registran: la alarma de descargas es la tendencia φ.
+    if (field === "enabled" && value === true && !current[id].enabled) {
+      const metric = data?.channels.find((channel) => channel.id === id)?.metric ?? "";
+      next.alarmEnabled = !["partial_discharge", "surface_discharge", "alpha", "beta"].includes(metric);
+    }
+    return { ...current, [id]: next };
+  });
   const updateRange = (id: string, field: "enabled" | "startRegister" | "endRegister" | "functionCode" | "intervalMs", value: string | boolean) => setAcquisitionForm((current) => current ? ({ ...current, ranges: current.ranges.map((range) => range.id === id ? { ...range, [field]: value } : range) }) : current);
   const updateStorageInterval = (value: string) => setAcquisitionForm((current) => current ? ({
     ...current,
@@ -512,7 +531,7 @@ export function SettingsView({
         <div className="channel-monitoring-summary"><article><span>Monitoreados</span><strong>{monitoredChannelCount}</strong><small>Con histórico y alarmas</small></article><article><span>Disponibles</span><strong>{data.channels.length}</strong><small>{data.kind === "decoded" ? `Canales de ${data.devices.length} ${data.devices.length === 1 ? "equipo" : "equipos"}` : "Canales definidos en CAM5"}</small></article><article><span>Volumen operativo estimado</span><strong>{estimatedReadingsPerDay.toLocaleString("es-CL")}</strong><small>Lecturas por día</small></article></div>
         <div className="configuration-note channel-monitoring-note"><IconDatabase size={17} /><p><strong>Monitorear y mostrar son decisiones distintas.</strong> Desactivar un canal detiene sus nuevas lecturas, histórico y alarmas. Cada usuario elige cuáles de los canales monitoreados quiere ver en Resumen y Mapa de condición.</p></div>
         <div className="configuration-list-toolbar"><label className="search-field"><IconSearch size={17} /><input value={channelQuery} onChange={(event) => { setChannelQuery(event.target.value); channelPage.setPage(1); }} placeholder="Buscar canal, zona o registro…" /></label><label className="status-filter"><span>Canales</span><select value={channelState} onChange={(event) => { setChannelState(event.target.value); channelPage.setPage(1); }}><option value="all">Todos</option><option value="enabled">Activos</option><option value="disabled">Inactivos</option></select></label></div>
-        <div className="channel-config-scroll"><div className="database-channel-table"><div className="database-channel-head"><span>Canal</span><span>{data.kind === "decoded" ? "Medición" : "Registro"}</span><span>Advertencia</span><span>Crítico</span><span>Histéresis</span><span>Activación</span><span>Recuperación</span><span>Atrasado</span><span>Monitoreo</span></div>{channelPage.pageItems.map((channel) => { const draft = drafts[channel.id]; if (!draft) return null; return <div className={`database-channel-row ${changedChannels.some((item) => item.id === channel.id) ? "changed" : ""}`} key={channel.id}><span className="history-channel"><b className="sensor-code">{channel.code}</b><span><strong>{channel.name}</strong><small>{channel.zone ?? channel.metric}</small></span></span><span className="mono-cell">{channel.register ?? channel.sourceKey ?? "—"}<small>{data.kind === "decoded" ? channel.devicePosition || channel.deviceCode : channel.reference}</small></span><label className="compact-input"><input type="number" step="0.1" value={draft.warningThreshold} disabled={!canWrite} onChange={(event) => updateChannel(channel.id, "warningThreshold", event.target.value)} /><b>{channel.unit}</b></label><label className="compact-input"><input type="number" step="0.1" value={draft.criticalThreshold} disabled={!canWrite} onChange={(event) => updateChannel(channel.id, "criticalThreshold", event.target.value)} /><b>{channel.unit}</b></label><label className="compact-input"><input type="number" min="0" step="0.1" value={draft.hysteresis} disabled={!canWrite} onChange={(event) => updateChannel(channel.id, "hysteresis", event.target.value)} /></label><label className="compact-input"><input type="number" min="1" max="100" value={draft.activationSamples} disabled={!canWrite} onChange={(event) => updateChannel(channel.id, "activationSamples", event.target.value)} /></label><label className="compact-input"><input type="number" min="1" max="100" value={draft.recoverySamples} disabled={!canWrite} onChange={(event) => updateChannel(channel.id, "recoverySamples", event.target.value)} /></label><label className="compact-input"><input type="number" min="1" value={draft.staleAfterSeconds} disabled={!canWrite} onChange={(event) => updateChannel(channel.id, "staleAfterSeconds", event.target.value)} /><b>s</b></label><button className={`channel-toggle ${draft.enabled ? "on" : ""}`} disabled={!canWrite} onClick={() => updateChannel(channel.id, "enabled", !draft.enabled)}><i />{draft.enabled ? "Monitoreado" : "Sin monitoreo"}</button></div>})}</div></div>
+        <div className="channel-config-scroll"><div className="database-channel-table"><div className="database-channel-head"><span>Canal</span><span>{data.kind === "decoded" ? "Medición" : "Registro"}</span><span>Advertencia</span><span>Crítico</span><span>Histéresis</span><span>Activación</span><span>Recuperación</span><span>Atrasado</span><span>Alarma</span><span>Monitoreo</span></div>{channelPage.pageItems.map((channel) => { const draft = drafts[channel.id]; if (!draft) return null; return <div className={`database-channel-row ${changedChannels.some((item) => item.id === channel.id) ? "changed" : ""}`} key={channel.id}><span className="history-channel channel-name-edit"><b className="sensor-code">{channel.code}</b>{canWrite ? <span><input aria-label={`Nombre de ${channel.code}`} value={draft.name} maxLength={180} onChange={(event) => updateChannel(channel.id, "name", event.target.value)} /><input aria-label={`Ubicación de ${channel.code}`} value={draft.zone} maxLength={160} placeholder="Ubicación" onChange={(event) => updateChannel(channel.id, "zone", event.target.value)} /></span> : <span><strong>{channel.name}</strong><small>{channel.zone ?? channel.metric}</small></span>}</span><span className="mono-cell">{channel.register ?? channel.sourceKey ?? "—"}<small>{data.kind === "decoded" ? channel.devicePosition || channel.deviceCode : channel.reference}</small></span><label className="compact-input"><input type="number" step="0.1" value={draft.warningThreshold} disabled={!canWrite} onChange={(event) => updateChannel(channel.id, "warningThreshold", event.target.value)} /><b>{channel.unit}</b></label><label className="compact-input"><input type="number" step="0.1" value={draft.criticalThreshold} disabled={!canWrite} onChange={(event) => updateChannel(channel.id, "criticalThreshold", event.target.value)} /><b>{channel.unit}</b></label><label className="compact-input"><input type="number" min="0" step="0.1" value={draft.hysteresis} disabled={!canWrite} onChange={(event) => updateChannel(channel.id, "hysteresis", event.target.value)} /></label><label className="compact-input"><input type="number" min="1" max="100" value={draft.activationSamples} disabled={!canWrite} onChange={(event) => updateChannel(channel.id, "activationSamples", event.target.value)} /></label><label className="compact-input"><input type="number" min="1" max="100" value={draft.recoverySamples} disabled={!canWrite} onChange={(event) => updateChannel(channel.id, "recoverySamples", event.target.value)} /></label><label className="compact-input"><input type="number" min="1" value={draft.staleAfterSeconds} disabled={!canWrite} onChange={(event) => updateChannel(channel.id, "staleAfterSeconds", event.target.value)} /><b>s</b></label><button className={`channel-toggle ${draft.enabled && draft.alarmEnabled ? "on" : ""}`} disabled={!canWrite || !draft.enabled} title={draft.enabled ? undefined : "Activa el monitoreo para poder alarmar"} onClick={() => updateChannel(channel.id, "alarmEnabled", !draft.alarmEnabled)}><i />{draft.enabled && draft.alarmEnabled ? "Alarma" : "Sin alarma"}</button><button className={`channel-toggle ${draft.enabled ? "on" : ""}`} disabled={!canWrite} onClick={() => updateChannel(channel.id, "enabled", !draft.enabled)}><i />{draft.enabled ? "Monitoreado" : "Sin monitoreo"}</button></div>})}</div></div>
         {!channelPage.pageItems.length && <div className="configuration-empty-inline"><IconSearch size={21} /><div><strong>No hay canales con estos filtros</strong><p>Cambia el texto o el estado seleccionado.</p></div></div>}
         <Pagination page={channelPage.page} totalPages={channelPage.totalPages} total={channelPage.total} pageSize={channelPage.pageSize} onPageChange={channelPage.setPage} itemLabel="canales" />
       </div>}
