@@ -605,7 +605,8 @@ function Overview({ onNavigate, onOpenTrend, onAcknowledge, activeAlarms, alarmS
   const metricGroups: Array<{ key: string; title: string; metrics: PortalSensor["metric"][] }> = [
     { key: "temperature", title: "Temperatura", metrics: ["temperature", "ambient"] },
     { key: "humidity", title: "Humedad", metrics: ["humidity"] },
-    { key: "discharge", title: "Descarga parcial UHF", metrics: ["pd", "sd"] },
+    { key: "partial-discharge", title: "Descarga parcial UHF", metrics: ["pd"] },
+    { key: "surface-discharge", title: "Descarga superficial UHF", metrics: ["sd"] },
     { key: "other", title: "Otras variables", metrics: ["other"] },
   ];
   const groupedSections = metricGroups.map((group) => {
