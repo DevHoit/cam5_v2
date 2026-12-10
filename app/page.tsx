@@ -315,7 +315,8 @@ function useSensorData(override?: PortalTelemetryState) {
             : live.metric === "surface_discharge" ? { type: "Descarga superficial", metric: "sd" as const }
               // Tendencias α/β/φ del CAM5: van con las descargas de su tipo (código PD…/SD…).
               : (live.metric === "alpha" || live.metric === "beta" || live.metric === "phi") && /^(PD|SD)\d/.test(live.code)
-                ? { type: `${live.code.startsWith("PD") ? "Descarga parcial" : "Descarga superficial"} · ${live.metricName ?? live.metric}`, metric: live.code.startsWith("PD") ? "pd" as const : "sd" as const }
+                // El tipo es el de la descarga: α/β/φ ya van en el nombre y así la zona del mapa no repite variantes.
+                ? { type: live.code.startsWith("PD") ? "Descarga parcial" : "Descarga superficial", metric: live.code.startsWith("PD") ? "pd" as const : "sd" as const }
                 : { type: live.metricName ?? "Medición", metric: "other" as const };
     const activeThreshold = live.severity === "critical" ? live.criticalThreshold : live.warningThreshold;
     const quality = !live.enabled
@@ -604,7 +605,8 @@ function Overview({ onNavigate, onOpenTrend, onAcknowledge, activeAlarms, alarmS
   const metricGroups: Array<{ key: string; title: string; metrics: PortalSensor["metric"][] }> = [
     { key: "temperature", title: "Temperatura", metrics: ["temperature", "ambient"] },
     { key: "humidity", title: "Humedad", metrics: ["humidity"] },
-    { key: "discharge", title: "Descarga parcial UHF", metrics: ["pd", "sd"] },
+    { key: "partial-discharge", title: "Descarga parcial UHF", metrics: ["pd"] },
+    { key: "surface-discharge", title: "Descarga superficial UHF", metrics: ["sd"] },
     { key: "other", title: "Otras variables", metrics: ["other"] },
   ];
   const groupedSections = metricGroups.map((group) => {
