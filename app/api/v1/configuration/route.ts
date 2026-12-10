@@ -286,6 +286,7 @@ export async function GET(request: NextRequest) {
       recoverySamples: alarmRules.recoverySamples,
       staleAfterSeconds: alarmRules.staleAfterSeconds,
       ruleId: alarmRules.id,
+      alarmEnabled: alarmRules.enabled,
     }).from(channels)
       .innerJoin(registerDefinitions, eq(registerDefinitions.id, channels.registerDefinitionId))
       .innerJoin(devices, eq(devices.id, channels.deviceId))
@@ -557,6 +558,8 @@ export async function PATCH(request: NextRequest) {
         if (new Set(ids).size !== ids.length) throw new ApiError(400, "La actualización contiene canales repetidos.");
         const currentRows = await tx.select({
           id: channels.id,
+          name: channels.name,
+          zone: channels.zone,
           physicalInputId: channels.physicalInputId,
           enabled: channels.enabled,
           ruleId: alarmRules.id,
@@ -590,10 +593,17 @@ export async function PATCH(request: NextRequest) {
           const staleAfterSeconds = integer(update.staleAfterSeconds, "El tiempo de dato atrasado", 1, 86_400);
           if (warningThreshold !== null && criticalThreshold !== null && warningThreshold >= criticalThreshold) throw new ApiError(400, "El umbral de advertencia debe ser menor que el crítico.");
           const current = currentRows.find((row) => row.id === id)!;
-          await tx.update(channels).set({ enabled, updatedAt: new Date() }).where(eq(channels.id, id));
+          // Nombre y ubicación: los define quien instala (p. ej. "Antena UHF · Celda 52-A"); si no vienen, se conservan.
+          const name = typeof update.name === "string" ? update.name.trim().slice(0, 180) : current.name;
+          if (!name) throw new ApiError(400, "El nombre del canal no puede quedar vacío.");
+          const zone = typeof update.zone === "string" ? update.zone.trim().slice(0, 160) || null : update.zone === null ? null : current.zone;
+          // La alarma es independiente del monitoreo: un canal puede registrarse y graficarse sin alarmar
+          // (p. ej. PD/SD Total del CAM5, que alarma por tendencia φ). Sin el campo, se conserva la regla.
+          const alarmEnabled = enabled && (typeof update.alarmEnabled === "boolean" ? update.alarmEnabled : current.enabled ? current.ruleEnabled !== false : true);
+          await tx.update(channels).set({ enabled, name, zone, updatedAt: new Date() }).where(eq(channels.id, id));
           if (current.physicalInputId) affectedInputIds.add(current.physicalInputId);
           await tx.update(alarmRules).set({
-            enabled,
+            enabled: alarmEnabled,
             warningThreshold: warningThreshold === null ? null : String(warningThreshold),
             criticalThreshold: criticalThreshold === null ? null : String(criticalThreshold),
             hysteresis: String(hysteresis),
@@ -603,19 +613,19 @@ export async function PATCH(request: NextRequest) {
             updatedBy: user.id,
             updatedAt: new Date(),
           }).where(eq(alarmRules.channelId, id));
-          if (!enabled && current.ruleId) {
+          if (!alarmEnabled && current.ruleId) {
             const [state] = await tx.select({ activeAlarmId: alarmRuleStates.activeAlarmId }).from(alarmRuleStates).where(eq(alarmRuleStates.ruleId, current.ruleId)).limit(1);
             if (state?.activeAlarmId) {
               const [activeAlarm] = await tx.select({ status: alarms.status }).from(alarms).where(eq(alarms.id, state.activeAlarmId)).limit(1);
               if (activeAlarm && activeAlarm.status !== "closed" && activeAlarm.status !== "resolved") {
                 await tx.update(alarms).set({ status: "resolved", resolvedAt: new Date(), resolvedBy: user.id }).where(eq(alarms.id, state.activeAlarmId));
-                await tx.insert(alarmEvents).values({ alarmId: state.activeAlarmId, eventType: "resolved_channel_disabled", actorUserId: user.id, note: "Canal desactivado por configuración." });
+                await tx.insert(alarmEvents).values({ alarmId: state.activeAlarmId, eventType: "resolved_channel_disabled", actorUserId: user.id, note: enabled ? "Alarma del canal desactivada por configuración." : "Canal desactivado por configuración." });
               }
             }
             await tx.insert(alarmRuleStates).values({ ruleId: current.ruleId, activeAlarmId: null, currentSeverity: "normal", breachCount: 0, recoveryCount: 0, updatedAt: new Date() })
               .onConflictDoUpdate({ target: alarmRuleStates.ruleId, set: { activeAlarmId: null, currentSeverity: "normal", breachCount: 0, recoveryCount: 0, updatedAt: new Date() } });
           }
-          updatedItems.push({ id, enabled, warningThreshold, criticalThreshold, hysteresis, activationSamples, recoverySamples, staleAfterSeconds });
+          updatedItems.push({ id, name, zone, enabled, alarmEnabled, warningThreshold, criticalThreshold, hysteresis, activationSamples, recoverySamples, staleAfterSeconds });
         }
         for (const physicalInputId of affectedInputIds) {
           const [enabledChannels] = await tx.select({ value: count() }).from(channels).where(and(eq(channels.physicalInputId, physicalInputId), eq(channels.enabled, true)));
